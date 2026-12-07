@@ -1,0 +1,61 @@
+"""Unit tests for sim/track.py: spline C2 closure, LUT monotonicity, projection, track limits."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from scripts.download_tracks import generate_test_oval
+from sim.track import Track
+
+
+@pytest.fixture(scope="module")
+def oval_track(tmp_path_factory: pytest.TempPathFactory) -> Track:
+    csv_path = Path("tracks/test_oval.csv")
+    if not csv_path.exists():
+        csv_path = tmp_path_factory.mktemp("tracks") / "test_oval.csv"
+        generate_test_oval(csv_path)
+    return Track(csv_path)
+
+
+def test_spline_c2_closure(oval_track: Track) -> None:
+    L = oval_track.length
+    assert np.isclose(L, 1200.0, atol=2.0)
+
+    eps = 1e-4
+    for cs in (oval_track.cs_x, oval_track.cs_y):
+        # C0, C1, C2 continuity across s=0 / s=L
+        assert np.isclose(cs(0.0), cs(L), atol=1e-6)
+        assert np.isclose(cs(eps, 1), cs(L - eps, 1), atol=1e-2)
+        assert np.isclose(cs(eps, 2), cs(L - eps, 2), atol=1e-2)
+
+
+def test_arc_length_lut_monotonicity(oval_track: Track) -> None:
+    assert np.all(np.diff(oval_track.s_lut) > 0.0)
+    assert oval_track.s_lut[0] == 0.0
+    assert oval_track.s_lut[-1] < oval_track.length
+    assert np.isclose(oval_track.ds_lut, 0.5, atol=0.05)
+
+
+def test_projection_and_track_limits(oval_track: Track) -> None:
+    s_test = 123.4
+    cx, cy, psi, wl, wr, _ = oval_track.eval_centerline(s_test)
+    nx, ny = -np.sin(psi), np.cos(psi)
+
+    # Centerline point
+    proj_c = oval_track.project(cx, cy, s_prev=None)
+    assert np.isclose(proj_c.s, s_test, atol=0.1)
+    assert np.isclose(proj_c.d_center, 0.0, atol=0.05)
+    assert oval_track.is_within_track_limits(proj_c)
+
+    # Inside left edge (+3.5m)
+    proj_in = oval_track.project(cx + 3.5 * nx, cy + 3.5 * ny, s_prev=proj_c.s)
+    assert np.isclose(proj_in.d_center, 3.5, atol=0.1)
+    assert oval_track.is_within_track_limits(proj_in)
+
+    # Outside right edge (-9.0m, since half-width is 7.0m)
+    proj_out = oval_track.project(cx - 9.0 * nx, cy - 9.0 * ny, s_prev=proj_c.s)
+    assert np.isclose(proj_out.d_center, -9.0, atol=0.1)
+    assert not oval_track.is_within_track_limits(proj_out)

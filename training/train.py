@@ -1,0 +1,126 @@
+"""Reusable Stable-Baselines3 SAC training CLI for local or Google Colab execution."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Callable
+
+from stable_baselines3 import SAC
+from stable_baselines3.common.callbacks import CheckpointCallback
+from stable_baselines3.common.monitor import Monitor
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
+
+from sim.env_single import F1SingleEnv
+from training.export_onnx import export_sac_to_onnx
+
+
+def make_env(track_path: str, rank: int, seed: int) -> Callable[[], Monitor]:
+    """Create a monitored F1SingleEnv factory for vectorized environments."""
+
+    def _init() -> Monitor:
+        env = F1SingleEnv(track_path=track_path)
+        env.reset(seed=seed + rank)
+        return Monitor(env)
+
+    return _init
+
+
+def train(
+    track: Path,
+    total_timesteps: int = 500_000,
+    n_envs: int = 4,
+    save_path: Path = Path("checkpoints/sac_f1_mvp.zip"),
+    checkpoint_dir: Path = Path("checkpoints"),
+    checkpoint_freq: int = 100_000,
+    load_model: Path | None = None,
+    export_onnx: Path | None = None,
+    seed: int = 42,
+    use_subproc: bool = True,
+) -> Path:
+    """Train or continue training an SB3 SAC agent on the specified track."""
+    save_path.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+
+    env_fns = [make_env(str(track), i, seed) for i in range(n_envs)]
+    if use_subproc and n_envs > 1:
+        vec_env = SubprocVecEnv(env_fns)
+    else:
+        vec_env = DummyVecEnv(env_fns)
+
+    try:
+        if load_model is not None:
+            print(f"Loading existing SAC model from {load_model}")
+            model = SAC.load(str(load_model), env=vec_env, device="auto")
+        else:
+            model = SAC(
+                policy="MlpPolicy",
+                env=vec_env,
+                learning_rate=3e-4,
+                buffer_size=300_000,
+                batch_size=256,
+                gamma=0.99,
+                tau=0.005,
+                policy_kwargs={"net_arch": [256, 256]},
+                verbose=1,
+                seed=seed,
+                device="auto",
+            )
+
+        callbacks = []
+        if checkpoint_freq > 0:
+            save_freq = max(1, checkpoint_freq // n_envs)
+            callbacks.append(
+                CheckpointCallback(
+                    save_freq=save_freq,
+                    save_path=str(checkpoint_dir),
+                    name_prefix="sac_f1",
+                )
+            )
+
+        model.learn(
+            total_timesteps=total_timesteps,
+            callback=callbacks if callbacks else None,
+            reset_num_timesteps=(load_model is None),
+        )
+        model.save(str(save_path))
+        print(f"Saved trained SAC model to {save_path}")
+    finally:
+        vec_env.close()
+
+    if export_onnx is not None:
+        export_sac_to_onnx(save_path, export_onnx)
+
+    return save_path
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train SB3 SAC driver on F1SingleEnv.")
+    parser.add_argument("--track", type=Path, default=Path("tracks/Monza.csv"))
+    parser.add_argument("--total-timesteps", type=int, default=500_000)
+    parser.add_argument("--n-envs", type=int, default=4)
+    parser.add_argument("--save-path", type=Path, default=Path("checkpoints/sac_f1_mvp.zip"))
+    parser.add_argument("--checkpoint-dir", type=Path, default=Path("checkpoints"))
+    parser.add_argument("--checkpoint-freq", type=int, default=100_000)
+    parser.add_argument("--load-model", type=Path, default=None)
+    parser.add_argument("--export-onnx", type=Path, default=None)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--dummy-vec", action="store_true", help="Use DummyVecEnv instead of SubprocVecEnv")
+    args = parser.parse_args()
+
+    train(
+        track=args.track,
+        total_timesteps=args.total_timesteps,
+        n_envs=args.n_envs,
+        save_path=args.save_path,
+        checkpoint_dir=args.checkpoint_dir,
+        checkpoint_freq=args.checkpoint_freq,
+        load_model=args.load_model,
+        export_onnx=args.export_onnx,
+        seed=args.seed,
+        use_subproc=not args.dummy_vec,
+    )
+
+
+if __name__ == "__main__":
+    main()
