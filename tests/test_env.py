@@ -44,3 +44,30 @@ def test_random_policy_1000_step_rollout(oval_csv: Path) -> None:
             obs, info = env.reset()
             assert obs.shape == (25,)
             assert np.all(np.isfinite(obs))
+
+
+def test_multitrack_sampling_and_curvature_spawn_speed(oval_csv: Path) -> None:
+    monza = Path("tracks/Monza.csv")
+    silverstone = Path("tracks/Silverstone.csv")
+    if not (monza.exists() and silverstone.exists()):
+        pytest.skip("Monza.csv or Silverstone.csv not present")
+
+    env = F1SingleEnv(track_path=f"{monza},{silverstone}")
+    seen_tracks: set[str] = set()
+    straight_speeds: list[float] = []
+    corner_speeds: list[float] = []
+
+    for i in range(40):
+        env.reset(seed=100 + i)
+        seen_tracks.add(env.track_path.name)
+        s0 = env._prev_s
+        _, _, _, _, _, kappa0 = env.track.eval_centerline(s0)
+        vx0 = env.physics.state.vx
+        if abs(kappa0) < 0.003:
+            straight_speeds.append(vx0)
+        else:
+            corner_speeds.append(vx0)
+
+    assert seen_tracks == {"Monza.csv", "Silverstone.csv"}
+    assert straight_speeds and all(55.0 <= v <= 88.0 for v in straight_speeds)
+    assert corner_speeds and all(20.0 <= v <= 45.0 for v in corner_speeds)

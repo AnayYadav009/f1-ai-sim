@@ -11,7 +11,7 @@ LIDAR_ANGLES_DEG = np.array(
     dtype=np.float64,
 )
 LIDAR_ANGLES_RAD = np.deg2rad(LIDAR_ANGLES_DEG)
-LOOKAHEAD_OFFSETS_M = np.array([20.0, 45.0, 75.0, 110.0, 150.0], dtype=np.float64)
+LOOKAHEAD_OFFSETS_M = np.array([25.0, 60.0, 105.0, 160.0, 230.0], dtype=np.float64)
 
 
 class F1Sensors:
@@ -20,8 +20,8 @@ class F1Sensors:
     def __init__(
         self,
         track: Track,
-        max_range: float = 120.0,
-        local_window_m: float = 150.0,
+        max_range: float = 220.0,
+        local_window_m: float = 250.0,
         curvature_scale: float = 25.0,
     ) -> None:
         self.track = track

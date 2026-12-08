@@ -32,17 +32,19 @@ def test_lidar_half_width_on_straight_centerline(oval_sensors: tuple[Track, F1Se
     # Index 0 is -90 deg (right wall), index 14 is +90 deg (left wall)
     assert np.isclose(dists[0], wr, atol=0.15)
     assert np.isclose(dists[14], wl, atol=0.15)
-    # Forward ray (index 7, 0 deg) should reach max_range or far turn (>80m)
-    assert dists[7] > 80.0
+    # Forward ray (index 7, 0 deg) should reach max_range or far turn (>120m)
+    assert sensors.max_range == 220.0
+    assert sensors.local_window_m == 250.0
+    assert dists[7] > 120.0
 
 
 def test_curvature_lookahead_matches_oval_radius(oval_sensors: tuple[Track, F1Sensors]) -> None:
     track, sensors = oval_sensors
     # Straight length is 600 - pi*100 = 285.84m -> half_s = 142.92m
     # Semicircle (R=100m, kappa = +1/100 = +0.01) spans s in [142.92, 457.08]
-    # Query from s = 180m so all lookahead points [200, 225, 255, 290, 330] lie inside the R=100m turn
+    # Query from s = 180m so all lookahead points [205, 240, 285, 340, 410] lie inside the R=100m turn
     curv_norm = sensors.sense_curvature(180.0)
     assert curv_norm.shape == (5,)
     expected = np.tanh(25.0 * (1.0 / 100.0))
     assert np.allclose(curv_norm, expected, atol=0.03), f"Expected ~{expected:.4f}, got {curv_norm}"
-    assert np.all(LOOKAHEAD_OFFSETS_M == np.array([20.0, 45.0, 75.0, 110.0, 150.0]))
+    assert np.all(LOOKAHEAD_OFFSETS_M == np.array([25.0, 60.0, 105.0, 160.0, 230.0]))

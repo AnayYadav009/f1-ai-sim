@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from typing import Callable
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 from stable_baselines3 import SAC
 from stable_baselines3.common.callbacks import CheckpointCallback
@@ -27,7 +32,7 @@ def make_env(track_path: str, rank: int, seed: int) -> Callable[[], Monitor]:
 
 
 def train(
-    track: Path,
+    track: str | Path,
     total_timesteps: int = 500_000,
     n_envs: int = 4,
     save_path: Path = Path("checkpoints/sac_f1_mvp.zip"),
@@ -96,7 +101,7 @@ def train(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train SB3 SAC driver on F1SingleEnv.")
-    parser.add_argument("--track", type=Path, default=Path("tracks/Monza.csv"))
+    parser.add_argument("--track", type=str, default="tracks/Monza.csv")
     parser.add_argument("--total-timesteps", type=int, default=500_000)
     parser.add_argument("--n-envs", type=int, default=4)
     parser.add_argument("--save-path", type=Path, default=Path("checkpoints/sac_f1_mvp.zip"))

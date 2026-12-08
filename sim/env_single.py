@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -21,16 +22,27 @@ class F1SingleEnv(gym.Env):
 
     def __init__(
         self,
-        track_path: str | Path = "tracks/test_oval.csv",
+        track_path: str | Path | Sequence[str | Path] = "tracks/test_oval.csv",
         render_mode: str | None = None,
         max_steps: int = 6000,
     ) -> None:
         super().__init__()
-        self.track_path = Path(track_path)
-        self.track = Track(self.track_path)
+        if isinstance(track_path, (str, Path)):
+            raw_parts = [p.strip() for p in str(track_path).split(",") if p.strip()]
+            track_paths = [Path(p) for p in raw_parts]
+        else:
+            track_paths = [Path(p) for p in track_path]
+        if not track_paths:
+            raise ValueError("At least one track path must be provided.")
+
+        self.track_paths = track_paths
+        self.track_path = track_paths[0]
+        self._tracks = [Track(p) for p in track_paths]
+        self._sensors_list = [F1Sensors(t) for t in self._tracks]
+        self.track = self._tracks[0]
         self.params = F1CarParams()
         self.physics = F1Physics(params=self.params, dt=0.02, substeps=2)
-        self.sensors = F1Sensors(self.track)
+        self.sensors = self._sensors_list[0]
         self.render_mode = render_mode
         self.max_steps = int(max_steps)
 
@@ -92,16 +104,27 @@ class F1SingleEnv(gym.Env):
 
         eval_mode = bool(options and options.get("eval_mode", False))
         if eval_mode:
+            self.track = self._tracks[0]
+            self.sensors = self._sensors_list[0]
+            self.track_path = self.track_paths[0]
             s0 = 0.0
             d0 = 0.0
             d_psi0 = 0.0
             vx0 = 15.0
         else:
+            if len(self._tracks) > 1:
+                idx = int(self.np_random.integers(len(self._tracks)))
+                self.track = self._tracks[idx]
+                self.sensors = self._sensors_list[idx]
+                self.track_path = self.track_paths[idx]
             s0 = float(self.np_random.uniform(0.0, self.track.length))
-            _, _, _, wl0, wr0, _ = self.track.eval_centerline(s0)
+            _, _, _, wl0, wr0, kappa0 = self.track.eval_centerline(s0)
             d0 = float(self.np_random.uniform(-0.3 * wr0, 0.3 * wl0))
             d_psi0 = float(self.np_random.uniform(-0.15, 0.15))
-            vx0 = float(self.np_random.uniform(15.0, 45.0))
+            if abs(kappa0) < 0.003:
+                vx0 = float(self.np_random.uniform(55.0, 88.0))
+            else:
+                vx0 = float(self.np_random.uniform(20.0, 45.0))
 
         cx, cy, psi_track, _, _, _ = self.track.eval_centerline(s0)
         nx = -np.sin(psi_track)
