@@ -43,7 +43,8 @@ def export_sac_to_onnx(
     model.policy.set_training_mode(False)
 
     wrapper = DeterministicSACActor(model).eval()
-    dummy_obs = torch.zeros((1, 25), dtype=torch.float32)
+    obs_dim = int(model.observation_space.shape[0])
+    dummy_obs = torch.zeros((1, obs_dim), dtype=torch.float32)
 
     torch.onnx.export(
         wrapper,
@@ -62,7 +63,7 @@ def export_sac_to_onnx(
     rng = np.random.default_rng(42)
     max_diff = 0.0
     for _ in range(verify_samples):
-        obs_np = rng.uniform(-1.0, 1.0, size=(1, 25)).astype(np.float32)
+        obs_np = rng.uniform(-1.0, 1.0, size=(1, obs_dim)).astype(np.float32)
         with torch.no_grad():
             pt_out = wrapper(torch.from_numpy(obs_np)).numpy()
         sb3_out, _ = model.predict(obs_np, deterministic=True)

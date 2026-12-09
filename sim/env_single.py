@@ -46,10 +46,10 @@ class F1SingleEnv(gym.Env):
         self.render_mode = render_mode
         self.max_steps = int(max_steps)
 
-        self.observation_space = spaces.Box(low=-1.0, high=1.0, shape=(25,), dtype=np.float32)
+        self.observation_space = spaces.Box(low=-1.0, high=1.0, shape=(27,), dtype=np.float32)
         self.action_space = spaces.Box(
-            low=np.array([-1.0, 0.0, 0.0], dtype=np.float32),
-            high=np.array([1.0, 1.0, 1.0], dtype=np.float32),
+            low=np.array([-1.0, -1.0], dtype=np.float32),
+            high=np.array([1.0, 1.0], dtype=np.float32),
             dtype=np.float32,
         )
 
@@ -57,6 +57,7 @@ class F1SingleEnv(gym.Env):
         self._proj: TrackProjection | None = None
         self._prev_s: float = 0.0
         self._prev_delta_norm: float = 0.0
+        self._prev_steer_cmd: float = 0.0
         self._step_count: int = 0
         self._stall_steps: int = 0
         self._lap_count: int = 0
@@ -71,6 +72,7 @@ class F1SingleEnv(gym.Env):
         st = self.physics.state
         w_half = proj.w_left if proj.d_center >= 0.0 else proj.w_right
         d_norm = float(np.clip(proj.d_center / max(w_half, 1.0), -1.0, 1.0))
+        d_psi = float(wrap_to_pi(st.psi - proj.psi_track))
 
         ego = np.array(
             [
@@ -79,6 +81,8 @@ class F1SingleEnv(gym.Env):
                 np.clip(st.r / 2.5, -1.0, 1.0),
                 np.clip(st.delta / self.params.delta_max, -1.0, 1.0),
                 d_norm,
+                np.sin(d_psi),
+                np.cos(d_psi),
             ],
             dtype=np.float32,
         )
@@ -137,6 +141,7 @@ class F1SingleEnv(gym.Env):
         self._proj = self.track.project(x0, y0, s_prev=None)
         self._prev_s = self._proj.s
         self._prev_delta_norm = 0.0
+        self._prev_steer_cmd = 0.0
         self._step_count = 0
         self._stall_steps = 0
         self._lap_count = 0
@@ -152,8 +157,9 @@ class F1SingleEnv(gym.Env):
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
         act = np.asarray(action, dtype=np.float32)
         steer_cmd = float(np.clip(act[0], -1.0, 1.0))
-        throttle_cmd = float(np.clip(act[1], 0.0, 1.0))
-        brake_cmd = float(np.clip(act[2], 0.0, 1.0))
+        pedal_cmd = float(np.clip(act[1], -1.0, 1.0))
+        throttle_cmd = max(0.0, pedal_cmd)
+        brake_cmd = max(0.0, -pedal_cmd)
 
         state = self.physics.step(steer_cmd, throttle_cmd, brake_cmd)
         self._step_count += 1
@@ -192,9 +198,11 @@ class F1SingleEnv(gym.Env):
 
         delta_norm = float(state.delta / self.params.delta_max)
         smooth_penalty = 0.10 * (delta_norm - self._prev_delta_norm) ** 2
+        cmd_smooth_penalty = 0.05 * (steer_cmd - self._prev_steer_cmd) ** 2
         self._prev_delta_norm = delta_norm
+        self._prev_steer_cmd = steer_cmd
 
-        reward = float(ds - 0.05 - smooth_penalty - p_limit)
+        reward = float(ds - 0.05 - smooth_penalty - cmd_smooth_penalty - p_limit)
 
         # Stall counter
         if state.vx < 1.0:
@@ -210,7 +218,7 @@ class F1SingleEnv(gym.Env):
 
         terminated = bool(center_offtrack or spun_backward or stalled)
         if terminated:
-            reward -= 50.0
+            reward -= 150.0
 
         truncated = bool(not terminated and self._step_count >= self.max_steps)
 

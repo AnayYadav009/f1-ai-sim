@@ -29,7 +29,7 @@ def test_sb3_env_checker(oval_csv: Path) -> None:
 def test_random_policy_1000_step_rollout(oval_csv: Path) -> None:
     env = F1SingleEnv(track_path=oval_csv)
     obs, info = env.reset(seed=123)
-    assert obs.shape == (25,)
+    assert obs.shape == (27,)
     assert np.all(np.isfinite(obs))
     for key in ("lap_count", "current_lap_time", "last_lap_time", "best_lap_time", "offtrack_count", "speed_kmh"):
         assert key in info
@@ -37,12 +37,12 @@ def test_random_policy_1000_step_rollout(oval_csv: Path) -> None:
     for _ in range(1000):
         action = env.action_space.sample()
         obs, reward, terminated, truncated, info = env.step(action)
-        assert obs.shape == (25,)
+        assert obs.shape == (27,)
         assert np.all(np.isfinite(obs))
         assert np.isfinite(reward)
         if terminated or truncated:
             obs, info = env.reset()
-            assert obs.shape == (25,)
+            assert obs.shape == (27,)
             assert np.all(np.isfinite(obs))
 
 

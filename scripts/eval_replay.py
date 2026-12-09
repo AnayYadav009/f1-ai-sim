@@ -43,7 +43,7 @@ def run_eval(
                     ):
                         return lap_records
 
-            obs_in = obs.reshape(1, 25).astype(np.float32)
+            obs_in = obs.reshape(1, -1).astype(np.float32)
             action = session.run(["action"], {"obs": obs_in})[0][0]
             obs, _, terminated, truncated, info = env.step(action)
 
@@ -60,10 +60,17 @@ def run_eval(
                 )
 
             if renderer is not None:
+                if len(action) == 2:
+                    pedal = float(np.clip(action[1], -1.0, 1.0))
+                    throt_vis = max(0.0, pedal)
+                    brake_vis = max(0.0, -pedal)
+                else:
+                    throt_vis = float(np.clip(action[1], 0.0, 1.0))
+                    brake_vis = float(np.clip(action[2], 0.0, 1.0))
                 renderer.render(
                     env,
-                    float(np.clip(action[1], 0.0, 1.0)),
-                    float(np.clip(action[2], 0.0, 1.0)),
+                    throt_vis,
+                    brake_vis,
                     track_path.name,
                 )
 
