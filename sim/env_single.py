@@ -214,7 +214,7 @@ class F1SingleEnv(gym.Env):
         center_offtrack = (proj.d_center > proj.w_left + 0.5) or (proj.d_center < -(proj.w_right + 0.5))
         heading_err = abs(float(wrap_to_pi(state.psi - proj.psi_track)))
         spun_backward = heading_err > (np.pi / 2.0)
-        stalled = self._stall_steps > 50
+        stalled = self._stall_steps > 100
 
         terminated = bool(center_offtrack or spun_backward or stalled)
         if terminated:

@@ -67,7 +67,12 @@ def train(
     else:
         vec_env = DummyVecEnv(env_fns)
 
-    eval_env = DummyVecEnv([make_env(str(track), 0, seed + 1000, eval_mode=True)]) if eval_freq > 0 else None
+    track_list = [t.strip() for t in str(track).split(",") if t.strip()]
+    eval_env = (
+        DummyVecEnv([make_env(t, i, seed + 1000, eval_mode=True) for i, t in enumerate(track_list)])
+        if eval_freq > 0
+        else None
+    )
 
     try:
         if load_model is not None:
@@ -107,7 +112,7 @@ def train(
                     best_model_save_path=str(best_dir),
                     log_path=str(best_dir),
                     eval_freq=max(1, eval_freq // n_envs),
-                    n_eval_episodes=3,
+                    n_eval_episodes=max(1, len(track_list)),
                     deterministic=True,
                     render=False,
                 )
