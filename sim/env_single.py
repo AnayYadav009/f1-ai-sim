@@ -39,6 +39,7 @@ class F1SingleEnv(gym.Env):
         self.track_path = track_paths[0]
         self._tracks = [Track(p) for p in track_paths]
         self._sensors_list = [F1Sensors(t) for t in self._tracks]
+        self._braking_s_list = [self._compute_braking_approaches(t) for t in self._tracks]
         self.track = self._tracks[0]
         self.params = F1CarParams()
         self.physics = F1Physics(params=self.params, dt=0.02, substeps=2)
@@ -46,7 +47,7 @@ class F1SingleEnv(gym.Env):
         self.render_mode = render_mode
         self.max_steps = int(max_steps)
 
-        self.observation_space = spaces.Box(low=-1.0, high=1.0, shape=(27,), dtype=np.float32)
+        self.observation_space = spaces.Box(low=-1.0, high=1.0, shape=(29,), dtype=np.float32)
         self.action_space = spaces.Box(
             low=np.array([-1.0, -1.0], dtype=np.float32),
             high=np.array([1.0, 1.0], dtype=np.float32),
@@ -58,6 +59,7 @@ class F1SingleEnv(gym.Env):
         self._prev_s: float = 0.0
         self._prev_delta_norm: float = 0.0
         self._prev_steer_cmd: float = 0.0
+        self._prev_pedal_cmd: float = 0.0
         self._step_count: int = 0
         self._stall_steps: int = 0
         self._lap_count: int = 0
@@ -67,6 +69,18 @@ class F1SingleEnv(gym.Env):
         self._best_lap_time: float | None = None
         self._offtrack_count: int = 0
         self._was_offtrack: bool = False
+
+    @staticmethod
+    def _compute_braking_approaches(track: Track) -> np.ndarray:
+        """Return arc-lengths 120-260m before sharp corners (|kappa| > 0.025)."""
+        s_grid = np.arange(0.0, track.length, 5.0, dtype=np.float64)
+        kappas = np.abs(track.sample_curvature(s_grid))
+        sharp_s = s_grid[kappas > 0.025]
+        if sharp_s.size == 0:
+            return np.empty(0, dtype=np.float64)
+        lead_offsets = np.arange(120.0, 265.0, 15.0, dtype=np.float64)
+        candidates = (sharp_s[:, None] - lead_offsets[None, :]).ravel() % track.length
+        return np.unique(np.round(candidates, 1))
 
     def _get_obs(self, proj: TrackProjection) -> np.ndarray:
         st = self.physics.state
@@ -83,6 +97,8 @@ class F1SingleEnv(gym.Env):
                 d_norm,
                 np.sin(d_psi),
                 np.cos(d_psi),
+                self._prev_steer_cmd,
+                self._prev_pedal_cmd,
             ],
             dtype=np.float32,
         )
@@ -116,12 +132,17 @@ class F1SingleEnv(gym.Env):
             d_psi0 = 0.0
             vx0 = 15.0
         else:
+            idx = 0
             if len(self._tracks) > 1:
                 idx = int(self.np_random.integers(len(self._tracks)))
                 self.track = self._tracks[idx]
                 self.sensors = self._sensors_list[idx]
                 self.track_path = self.track_paths[idx]
-            s0 = float(self.np_random.uniform(0.0, self.track.length))
+            braking_s = self._braking_s_list[idx]
+            if braking_s.size > 0 and self.np_random.random() < 0.40:
+                s0 = float(braking_s[int(self.np_random.integers(braking_s.size))])
+            else:
+                s0 = float(self.np_random.uniform(0.0, self.track.length))
             _, _, _, wl0, wr0, kappa0 = self.track.eval_centerline(s0)
             d0 = float(self.np_random.uniform(-0.3 * wr0, 0.3 * wl0))
             d_psi0 = float(self.np_random.uniform(-0.15, 0.15))
@@ -142,6 +163,7 @@ class F1SingleEnv(gym.Env):
         self._prev_s = self._proj.s
         self._prev_delta_norm = 0.0
         self._prev_steer_cmd = 0.0
+        self._prev_pedal_cmd = 0.0
         self._step_count = 0
         self._stall_steps = 0
         self._lap_count = 0
@@ -178,9 +200,11 @@ class F1SingleEnv(gym.Env):
         self._lap_distance += ds
 
         # Detect start/finish line crossing forward
+        lap_bonus = 0.0
         if ds > 0.0 and self._prev_s > 0.7 * self.track.length and proj.s < 0.3 * self.track.length:
             if self._lap_distance >= 0.8 * self.track.length:
                 self._lap_count += 1
+                lap_bonus = 200.0
                 self._last_lap_time = self._current_lap_time
                 if self._best_lap_time is None or self._current_lap_time < self._best_lap_time:
                     self._best_lap_time = self._current_lap_time
@@ -194,15 +218,16 @@ class F1SingleEnv(gym.Env):
         if wheel_offtrack and not self._was_offtrack:
             self._offtrack_count += 1
         self._was_offtrack = wheel_offtrack
-        p_limit = 1.5 if wheel_offtrack else 0.0
+        p_limit = 0.35 if wheel_offtrack else 0.0
 
         delta_norm = float(state.delta / self.params.delta_max)
         smooth_penalty = 0.10 * (delta_norm - self._prev_delta_norm) ** 2
         cmd_smooth_penalty = 0.05 * (steer_cmd - self._prev_steer_cmd) ** 2
         self._prev_delta_norm = delta_norm
         self._prev_steer_cmd = steer_cmd
+        self._prev_pedal_cmd = pedal_cmd
 
-        reward = float(ds - 0.05 - smooth_penalty - cmd_smooth_penalty - p_limit)
+        reward = float(ds + lap_bonus - 0.05 - smooth_penalty - cmd_smooth_penalty - p_limit)
 
         # Stall counter
         if state.vx < 1.0:

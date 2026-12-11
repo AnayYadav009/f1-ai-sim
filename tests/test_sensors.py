@@ -45,6 +45,6 @@ def test_curvature_lookahead_matches_oval_radius(oval_sensors: tuple[Track, F1Se
     # Query from s = 180m so all lookahead points [205, 240, 285, 340, 410] lie inside the R=100m turn
     curv_norm = sensors.sense_curvature(180.0)
     assert curv_norm.shape == (5,)
-    expected = np.tanh(25.0 * (1.0 / 100.0))
+    expected = np.tanh(12.0 * (1.0 / 100.0))
     assert np.allclose(curv_norm, expected, atol=0.03), f"Expected ~{expected:.4f}, got {curv_norm}"
     assert np.all(LOOKAHEAD_OFFSETS_M == np.array([25.0, 60.0, 105.0, 160.0, 230.0]))

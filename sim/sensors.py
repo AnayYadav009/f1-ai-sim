@@ -12,6 +12,13 @@ LIDAR_ANGLES_DEG = np.array(
 )
 LIDAR_ANGLES_RAD = np.deg2rad(LIDAR_ANGLES_DEG)
 LOOKAHEAD_OFFSETS_M = np.array([25.0, 60.0, 105.0, 160.0, 230.0], dtype=np.float64)
+CURVATURE_BANDS_M = (
+    (0.0, 30.0),
+    (30.0, 70.0),
+    (70.0, 120.0),
+    (120.0, 180.0),
+    (180.0, 250.0),
+)
 
 
 class F1Sensors:
@@ -22,7 +29,7 @@ class F1Sensors:
         track: Track,
         max_range: float = 220.0,
         local_window_m: float = 250.0,
-        curvature_scale: float = 25.0,
+        curvature_scale: float = 12.0,
     ) -> None:
         self.track = track
         self.max_range = float(max_range)
@@ -61,6 +68,11 @@ class F1Sensors:
         return (self.sense_lidar_raw(x, y, psi, s) / self.max_range).astype(np.float32)
 
     def sense_curvature(self, s: float) -> np.ndarray:
-        """Return 5 normalized lookahead curvature values in [-1, 1]."""
-        kappas = self.track.sample_curvature(s + LOOKAHEAD_OFFSETS_M)
-        return np.tanh(self.curvature_scale * kappas).astype(np.float32)
+        """Return 5 normalized peak-magnitude lookahead curvature values in [-1, 1]."""
+        # Sample 5 points per forward band so short chicanes never fall between single offsets.
+        band_peaks = np.empty(len(CURVATURE_BANDS_M), dtype=np.float64)
+        for i, (start_m, end_m) in enumerate(CURVATURE_BANDS_M):
+            sample_s = s + np.linspace(start_m, end_m, 5, dtype=np.float64)
+            kappas = self.track.sample_curvature(sample_s)
+            band_peaks[i] = kappas[int(np.argmax(np.abs(kappas)))]
+        return np.tanh(self.curvature_scale * band_peaks).astype(np.float32)

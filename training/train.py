@@ -13,7 +13,11 @@ if str(ROOT_DIR) not in sys.path:
 
 import gymnasium as gym
 from stable_baselines3 import SAC
-from stable_baselines3.common.callbacks import CheckpointCallback, EvalCallback
+from stable_baselines3.common.callbacks import (
+    CheckpointCallback,
+    EvalCallback,
+    StopTrainingOnNoModelImprovement,
+)
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
@@ -55,6 +59,9 @@ def train(
     export_onnx: Path | None = None,
     seed: int = 42,
     use_subproc: bool = True,
+    buffer_size: int = 250_000,
+    learning_starts: int = 5_000,
+    early_stop_patience: int = 6,
 ) -> Path:
     """Train or continue training an SB3 SAC agent on the specified track."""
     save_path.parent.mkdir(parents=True, exist_ok=True)
@@ -83,8 +90,8 @@ def train(
                 policy="MlpPolicy",
                 env=vec_env,
                 learning_rate=3e-4,
-                buffer_size=500_000,
-                learning_starts=10_000,
+                buffer_size=buffer_size,
+                learning_starts=learning_starts,
                 batch_size=256,
                 gamma=0.998,
                 tau=0.005,
@@ -106,6 +113,15 @@ def train(
                 )
             )
         if eval_env is not None:
+            stop_cb = (
+                StopTrainingOnNoModelImprovement(
+                    max_no_improvement_evals=early_stop_patience,
+                    min_evals=6,
+                    verbose=1,
+                )
+                if early_stop_patience > 0
+                else None
+            )
             callbacks.append(
                 EvalCallback(
                     eval_env,
@@ -115,6 +131,7 @@ def train(
                     n_eval_episodes=max(1, len(track_list)),
                     deterministic=True,
                     render=False,
+                    callback_after_eval=stop_cb,
                 )
             )
 
@@ -152,6 +169,14 @@ def main() -> None:
     parser.add_argument("--export-onnx", type=Path, default=None)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--dummy-vec", action="store_true", help="Use DummyVecEnv instead of SubprocVecEnv")
+    parser.add_argument("--buffer-size", type=int, default=250_000)
+    parser.add_argument("--learning-starts", type=int, default=5_000)
+    parser.add_argument(
+        "--early-stop-patience",
+        type=int,
+        default=6,
+        help="Stop after N consecutive evals without improvement (0 disables)",
+    )
     args = parser.parse_args()
 
     train(
@@ -166,6 +191,9 @@ def main() -> None:
         export_onnx=args.export_onnx,
         seed=args.seed,
         use_subproc=not args.dummy_vec,
+        buffer_size=args.buffer_size,
+        learning_starts=args.learning_starts,
+        early_stop_patience=args.early_stop_patience,
     )
 
 
