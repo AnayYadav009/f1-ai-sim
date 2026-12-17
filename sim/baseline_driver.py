@@ -91,6 +91,7 @@ class BaselineDriver:
         use_stanley_damping: bool = False,
         use_traction_ellipse: bool = False,
         use_brake_ellipse: bool = False,
+        profile_curv_mode: str = "sigma6",
     ) -> None:
         self.track = track
         self.params = car_params or F1CarParams()
@@ -108,6 +109,7 @@ class BaselineDriver:
             safety_factor=safety_factor,
             profile_smooth_sigma_m=profile_smooth_sigma_m,
             use_ellipse=True,
+            profile_curv_mode=profile_curv_mode,
         )
         self._v_integral: float = 0.0
         self.last_delta_target: float = 0.0

@@ -45,25 +45,32 @@ class F1SingleEnv(gym.Env):
         cmd_lowpass_alpha: float | None = None,
         reward_scale: float | None = None,
         overspeed_shaping_k: float | None = None,
+        profile_curv_mode: str = "sigma6",
     ) -> None:
         super().__init__()
-        if env_version not in ("v1", "v2"):
-            raise ValueError(f"Unsupported env_version={env_version!r}; expected 'v1' or 'v2'.")
+        if env_version not in ("v1", "v2", "v2.1"):
+            raise ValueError(f"Unsupported env_version={env_version!r}; expected 'v1', 'v2', or 'v2.1'.")
         if steer_param not in ("raw", "speed_dependent"):
             raise ValueError(f"Unsupported steer_param={steer_param!r}; expected 'raw' or 'speed_dependent'.")
+        if profile_curv_mode not in ("sigma6", "local_max", "steer_clip"):
+            raise ValueError(
+                f"Unsupported profile_curv_mode={profile_curv_mode!r}; expected 'sigma6', 'local_max', or 'steer_clip'."
+            )
 
+        is_v2_plus = env_version in ("v2", "v2.1")
         self.env_version = env_version
+        self.profile_curv_mode = profile_curv_mode
         if track_smooth_sigma_m is _SENTINEL:
-            resolved_track_sigma: float | None = 2.0 if env_version == "v2" else None
+            resolved_track_sigma: float | None = 2.0 if is_v2_plus else None
         else:
             resolved_track_sigma = None if track_smooth_sigma_m is None else float(track_smooth_sigma_m)
 
         if max_steps is None:
-            max_steps = 10_000 if env_version == "v2" else 6000
+            max_steps = 10_000 if is_v2_plus else 6000
         if reward_scale is None:
-            reward_scale = 0.1 if env_version == "v2" else 1.0
+            reward_scale = 0.1 if is_v2_plus else 1.0
         if overspeed_shaping_k is None:
-            overspeed_shaping_k = 0.1 if env_version == "v2" else 0.0
+            overspeed_shaping_k = 0.1 if is_v2_plus else 0.0
 
         if isinstance(track_path, (str, Path)):
             raw_parts = [p.strip() for p in str(track_path).split(",") if p.strip()]
@@ -81,7 +88,7 @@ class F1SingleEnv(gym.Env):
         self.profile_scale_cap = float(profile_scale)
         self.profile_scale_min = float(profile_scale_min)
         if profile_scale_sampling is None:
-            self.profile_scale_sampling = (env_version == "v2")
+            self.profile_scale_sampling = is_v2_plus
         else:
             self.profile_scale_sampling = bool(profile_scale_sampling)
         self._episode_profile_scale = self.profile_scale_cap
@@ -101,6 +108,7 @@ class F1SingleEnv(gym.Env):
                 safety_factor=0.9,
                 profile_smooth_sigma_m=self.profile_smooth_sigma_m,
                 use_ellipse=True,
+                profile_curv_mode=self.profile_curv_mode,
             )
             for t in self._tracks
         ]
@@ -111,7 +119,7 @@ class F1SingleEnv(gym.Env):
         self.render_mode = render_mode
         self.max_steps = int(max_steps)
 
-        obs_dim = 52 if env_version == "v2" else 29
+        obs_dim = 52 if is_v2_plus else 29
         self.observation_space = spaces.Box(low=-1.0, high=1.0, shape=(obs_dim,), dtype=np.float32)
         self.action_space = spaces.Box(
             low=np.array([-1.0, -1.0], dtype=np.float32),
@@ -252,7 +260,7 @@ class F1SingleEnv(gym.Env):
             v_names = [f"v_prof_diff_{int(m)}m" for m in V2_SPEED_LOOKAHEAD_M]
             names = ego_names + width_names + lidar_names + curv_names + v_names + ["brake_dist_norm"]
 
-        return {
+        schema = {
             "env_version": self.env_version,
             "obs_dim": int(self.observation_space.shape[0]),
             "action_dim": int(self.action_space.shape[0]),
@@ -274,6 +282,9 @@ class F1SingleEnv(gym.Env):
                 "brake_dist": 250.0,
             },
         }
+        if self.env_version == "v2.1":
+            schema["profile_curv_mode"] = self.profile_curv_mode
+        return schema
 
     def reset(
         self, *, seed: int | None = None, options: dict[str, Any] | None = None
@@ -313,7 +324,7 @@ class F1SingleEnv(gym.Env):
                 s0 = float(self.np_random.uniform(0.0, self.track.length))
             _, _, _, wl0, wr0, kappa0 = self.track.eval_centerline(s0)
 
-            if self.env_version == "v2":
+            if self.env_version in ("v2", "v2.1"):
                 d0 = float(np.clip(self.np_random.uniform(-1.0, 1.0), -0.8 * wr0, 0.8 * wl0))
                 d_psi0 = float(self.np_random.uniform(-0.05, 0.05))
                 v_prof0 = float(self._sample_profile(s0))
@@ -468,10 +479,15 @@ def assert_obs_schema_matches(artifact_path: Path, env: F1SingleEnv) -> None:
     for key in ("env_version", "obs_dim", "action_dim", "track_smooth_sigma_m", "names", "scaling"):
         if saved.get(key) != expected.get(key):
             mismatches.append(f"{key}: saved={saved.get(key)!r} != env={expected.get(key)!r}")
-    if expected.get("env_version") == "v2":
+    if expected.get("env_version") in ("v2", "v2.1"):
         for key in ("profile_smooth_sigma_m", "profile_scale", "steer_param"):
             if saved.get(key) != expected.get(key):
                 mismatches.append(f"{key}: saved={saved.get(key)!r} != env={expected.get(key)!r}")
+    if expected.get("env_version") == "v2.1":
+        if saved.get("profile_curv_mode") != expected.get("profile_curv_mode"):
+            mismatches.append(
+                f"profile_curv_mode: saved={saved.get('profile_curv_mode')!r} != env={expected.get('profile_curv_mode')!r}"
+            )
     if mismatches:
         raise ValueError(
             f"Observation schema mismatch for {artifact_path} ({schema_path}):\n  "

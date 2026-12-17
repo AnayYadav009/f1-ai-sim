@@ -246,3 +246,20 @@ def test_v2_env_features_steer_reward_eval_suite_and_onnx_parity(oval_csv: Path,
         assert 0.50 <= env._episode_profile_scale <= 0.75
         assert abs(env._proj.d_center) <= 1.05
     assert max(seen_scales) - min(seen_scales) > 0.05
+
+
+def test_v21_profile_curv_mode_schema_check(oval_csv: Path, tmp_path: Path) -> None:
+    from sim.env_single import assert_obs_schema_matches, write_obs_schema
+
+    env_sc = F1SingleEnv(track_path=oval_csv, env_version="v2.1", profile_curv_mode="steer_clip")
+    env_lm = F1SingleEnv(track_path=oval_csv, env_version="v2.1", profile_curv_mode="local_max")
+    schema = env_sc.get_obs_schema()
+    assert schema["env_version"] == "v2.1"
+    assert schema["profile_curv_mode"] == "steer_clip"
+
+    art = tmp_path / "m.zip"
+    art.write_bytes(b"")
+    write_obs_schema(art, schema)
+    assert_obs_schema_matches(art, env_sc)
+    with pytest.raises(ValueError, match="profile_curv_mode"):
+        assert_obs_schema_matches(art, env_lm)

@@ -170,8 +170,16 @@ def train(
     train_max_steps: int | None = None,
     eval_max_steps: int = 50_000,
     tensorboard_log: Path | None = None,
+    device: str = "auto",
 ) -> Path:
     """Train or continue training an SB3 SAC agent on the specified track."""
+    import torch
+
+    if device == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("--device cuda requested but torch.cuda.is_available() is False.")
+    resolved_device = "cuda" if (device == "cuda" or (device == "auto" and torch.cuda.is_available())) else "cpu"
+    dev_detail = torch.cuda.get_device_name(0) if resolved_device == "cuda" else "cpu"
+    print(f"PyTorch device: {resolved_device} ({dev_detail})", flush=True)
     save_path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     best_dir = checkpoint_dir / "best"
@@ -222,6 +230,7 @@ def train(
         "overspeed_shaping_k": schema_env.overspeed_shaping_k,
         "train_max_steps": schema_env.max_steps,
         "eval_max_steps": int(eval_max_steps),
+        "device": resolved_device,
         "sac": {
             "learning_rate": 3e-4,
             "batch_size": 256,
@@ -255,7 +264,10 @@ def train(
     try:
         if load_model is not None:
             print(f"Loading existing SAC model from {load_model}")
-            model = SAC.load(str(load_model), env=vec_env, device="auto")
+            model = SAC.load(str(load_model), env=vec_env, device=resolved_device)
+            rb_candidate = Path(load_model).parent / "replay_buffer.pkl"
+            if rb_candidate.exists():
+                model.load_replay_buffer(str(rb_candidate))
         else:
             model = SAC(
                 policy="MlpPolicy",
@@ -271,7 +283,7 @@ def train(
                 tensorboard_log=str(tensorboard_log) if tensorboard_log is not None else None,
                 verbose=1,
                 seed=seed,
-                device="auto",
+                device=resolved_device,
             )
 
         callbacks = []
@@ -368,6 +380,7 @@ def main() -> None:
     parser.add_argument("--train-max-steps", type=int, default=None)
     parser.add_argument("--eval-max-steps", type=int, default=50_000)
     parser.add_argument("--tensorboard-log", type=Path, default=None)
+    parser.add_argument("--device", type=str, default="auto", choices=["auto", "cpu", "cuda"])
     args = parser.parse_args()
 
     train(
@@ -397,6 +410,7 @@ def main() -> None:
         train_max_steps=args.train_max_steps,
         eval_max_steps=args.eval_max_steps,
         tensorboard_log=args.tensorboard_log,
+        device=args.device,
     )
 
 

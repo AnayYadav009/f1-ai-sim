@@ -8,5 +8,6 @@ runs/
 checkpoints/
 data/
 *.zip
+colab/*.zip
 *.onnx
 .DS_Store

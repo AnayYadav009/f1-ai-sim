@@ -104,3 +104,14 @@ def test_ellipse_coupling_never_faster_and_reduces_curve_accel(oval_track: Track
     assert _max_drive_accel(35.0, params, 0.9, abs_kappa=k_curve, use_ellipse=True) < _max_drive_accel(
         35.0, params, 0.9, abs_kappa=0.0, use_ellipse=True
     )
+
+
+def test_profile_curv_modes_valid_and_bounded(oval_track: Track) -> None:
+    params = F1CarParams()
+    res_s6 = compute_speed_profile(oval_track, params, profile_curv_mode="sigma6")
+    res_lm = compute_speed_profile(oval_track, params, profile_curv_mode="local_max")
+    res_sc = compute_speed_profile(oval_track, params, profile_curv_mode="steer_clip")
+    assert np.all(np.abs(res_lm.kappa_profile) >= np.abs(res_s6.kappa_profile) - 1e-12)
+    k_lim = 0.85 * np.tan(params.delta_max) / params.wheelbase
+    assert float(np.max(np.abs(res_sc.kappa_profile))) <= k_lim + 1e-12
+    assert np.all(res_lm.v_profile <= res_s6.v_profile + 1e-6)

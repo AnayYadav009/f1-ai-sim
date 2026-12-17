@@ -24,8 +24,8 @@ class SpeedProfileResult:
     max_centerline_shift_m: float
 
 
-def compute_profile_curvature(track: Track, profile_smooth_sigma_m: float | None) -> tuple[np.ndarray, float]:
-    """Return (kappa_profile, max_centerline_shift_m) over track.s_lut."""
+def _gaussian_curvature(track: Track, profile_smooth_sigma_m: float | None) -> tuple[np.ndarray, float]:
+    """Return (kappa_profile, max_centerline_shift_m) via Gaussian smoothing of centerline."""
     if profile_smooth_sigma_m is None or profile_smooth_sigma_m <= 0.0:
         return track.kappa_lut.copy(), 0.0
 
@@ -44,6 +44,29 @@ def compute_profile_curvature(track: Track, profile_smooth_sigma_m: float | None
     norm = np.hypot(dx, dy)
     kappa = (dx * ddy - dy * ddx) / (norm ** 3)
     return kappa, max_shift
+
+
+def compute_profile_curvature(
+    track: Track,
+    profile_smooth_sigma_m: float | None,
+    profile_curv_mode: str = "sigma6",
+    car_params: F1CarParams | None = None,
+) -> tuple[np.ndarray, float]:
+    """Return (kappa_profile, max_centerline_shift_m) over track.s_lut."""
+    if profile_curv_mode == "sigma6":
+        return _gaussian_curvature(track, profile_smooth_sigma_m)
+    if profile_curv_mode == "local_max":
+        k_prof, max_shift = _gaussian_curvature(track, profile_smooth_sigma_m)
+        k_local = track.kappa_lut
+        kappa = np.where(np.abs(k_local) > np.abs(k_prof), k_local, k_prof)
+        return kappa, max_shift
+    if profile_curv_mode == "steer_clip":
+        params = car_params or F1CarParams()
+        k_lim = 0.85 * float(np.tan(params.delta_max)) / params.wheelbase
+        k2 = track.kappa_lut
+        kappa = np.sign(k2) * np.minimum(np.abs(k2), k_lim)
+        return kappa, 0.0
+    raise ValueError(f"Unsupported profile_curv_mode={profile_curv_mode!r}; expected 'sigma6', 'local_max', or 'steer_clip'.")
 
 
 def _solve_corner_speeds(
@@ -127,10 +150,13 @@ def compute_speed_profile(
     profile_smooth_sigma_m: float | None = 6.0,
     min_speed_ms: float = 10.0,
     use_ellipse: bool = True,
+    profile_curv_mode: str = "sigma6",
 ) -> SpeedProfileResult:
     """Compute closed-loop longitudinal speed profile v_profile[s_index] along track.s_lut."""
     params = car_params or F1CarParams()
-    kappa_profile, max_shift = compute_profile_curvature(track, profile_smooth_sigma_m)
+    kappa_profile, max_shift = compute_profile_curvature(
+        track, profile_smooth_sigma_m, profile_curv_mode=profile_curv_mode, car_params=params
+    )
     abs_kappa = np.abs(kappa_profile)
     v_corner = _solve_corner_speeds(abs_kappa, params, safety_factor, min_speed_ms)
     v = v_corner.copy()

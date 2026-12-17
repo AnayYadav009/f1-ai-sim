@@ -424,9 +424,19 @@ def run_stage1_config(
     init_ent_coef: str | float = "auto",
     actor_freeze_steps: int = 0,
     resume: bool = False,
+    device: str = "auto",
+    run_dir_override: Path | None = None,
 ) -> dict[str, Any]:
+    import torch
+
+    if device == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("--device cuda requested but torch.cuda.is_available() is False.")
+    resolved_device = "cuda" if (device == "cuda" or (device == "auto" and torch.cuda.is_available())) else "cpu"
+    dev_detail = torch.cuda.get_device_name(0) if resolved_device == "cuda" else "cpu"
+    print(f"PyTorch device: {resolved_device} ({dev_detail})", flush=True)
+
     track = "tracks/Monza.csv"
-    run_dir = ROOT_DIR / "checkpoints" / f"stage1_{name}"
+    run_dir = run_dir_override if run_dir_override is not None else (ROOT_DIR / "checkpoints" / f"stage1_{name}")
     best_dir = run_dir / "best"
     ckpt_dir = run_dir / "ckpts"
     csv_path = ROOT_DIR / "reports" / f"stage1_{name}.csv"
@@ -454,6 +464,7 @@ def run_stage1_config(
             "demo_npz": str(demo_npz) if demo_npz else None,
             "init_ent_coef": init_ent_coef,
             "actor_freeze_steps": actor_freeze_steps,
+            "device": resolved_device,
             **env_kwargs,
         },
     )
@@ -472,7 +483,7 @@ def run_stage1_config(
 
         if latest_ckpt is not None:
             print(f"\n=== Resuming Stage 1 {name} from {latest_ckpt} ({start_steps}/{total_steps}) ===")
-            model = SAC.load(str(latest_ckpt), env=vec_env, tensorboard_log=str(tb_dir), device="auto")
+            model = SAC.load(str(latest_ckpt), env=vec_env, tensorboard_log=str(tb_dir), device=resolved_device)
             reset_num = False
         else:
             ent_arg = f"auto_{init_ent_coef}" if isinstance(init_ent_coef, (int, float)) else init_ent_coef
@@ -491,7 +502,7 @@ def run_stage1_config(
                 tensorboard_log=str(tb_dir),
                 verbose=0,
                 seed=seed,
-                device="auto",
+                device=resolved_device,
             )
             if demo_npz is not None:
                 print(f"\n=== BC pretrain + preload for {name} (ent_coef={ent_arg}, freeze={actor_freeze_steps}) ===")
@@ -546,14 +557,16 @@ def main() -> None:
     parser.add_argument("--which", type=str, required=True, choices=["d3", "s1", "s2", "s3"])
     parser.add_argument("--n-envs", type=int, default=4)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--device", type=str, default="auto", choices=["auto", "cpu", "cuda"])
+    parser.add_argument("--run-dir", type=Path, default=None)
     args = parser.parse_args()
 
     if args.which == "d3":
         eval_existing_d3()
     elif args.which == "s1":
-        run_stage1_config("S1", total_steps=500_000, k=0.5, seed=0, n_envs=args.n_envs, resume=args.resume)
+        run_stage1_config("S1", total_steps=500_000, k=0.5, seed=0, n_envs=args.n_envs, resume=args.resume, device=args.device, run_dir_override=args.run_dir)
     elif args.which == "s2":
-        run_stage1_config("S2", total_steps=500_000, k=2.0, seed=0, n_envs=args.n_envs, resume=args.resume)
+        run_stage1_config("S2", total_steps=500_000, k=2.0, seed=0, n_envs=args.n_envs, resume=args.resume, device=args.device, run_dir_override=args.run_dir)
     elif args.which == "s3":
         run_stage1_config(
             "S3",
@@ -565,6 +578,8 @@ def main() -> None:
             init_ent_coef=0.05,
             actor_freeze_steps=15_000,
             resume=args.resume,
+            device=args.device,
+            run_dir_override=args.run_dir,
         )
 
 
