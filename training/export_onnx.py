@@ -11,6 +11,8 @@ import torch
 import torch.nn as nn
 from stable_baselines3 import SAC
 
+from sim.env_single import F1SingleEnv, assert_obs_schema_matches, write_obs_schema
+
 
 class DeterministicSACActor(nn.Module):
     """Wraps SB3 SAC actor with deterministic forward pass and action unscaling."""
@@ -33,6 +35,7 @@ def export_sac_to_onnx(
     onnx_path: str | Path,
     opset_version: int = 17,
     verify_samples: int = 16,
+    env_kwargs: dict | None = None,
 ) -> float:
     """Export an SB3 SAC .zip checkpoint to ONNX and return max absolute diff vs PyTorch/SB3."""
     model_path = Path(model_path)
@@ -41,6 +44,19 @@ def export_sac_to_onnx(
 
     model = SAC.load(str(model_path), device="cpu")
     model.policy.set_training_mode(False)
+
+    env = F1SingleEnv(**(env_kwargs or {}))
+    assert_obs_schema_matches(model_path, env)
+    if model.observation_space.shape != env.observation_space.shape:
+        raise ValueError(
+            f"Model observation_space {model.observation_space.shape} does not match "
+            f"env observation_space {env.observation_space.shape} for {model_path}"
+        )
+    if model.action_space.shape != env.action_space.shape:
+        raise ValueError(
+            f"Model action_space {model.action_space.shape} does not match "
+            f"env action_space {env.action_space.shape} for {model_path}"
+        )
 
     wrapper = DeterministicSACActor(model).eval()
     obs_dim = int(model.observation_space.shape[0])
@@ -57,6 +73,7 @@ def export_sac_to_onnx(
         output_names=["action"],
         dynamo=False,
     )
+    write_obs_schema(onnx_path, env.get_obs_schema())
 
     # Verify numerical parity between PyTorch/SB3 and onnxruntime
     session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
@@ -85,8 +102,21 @@ def main() -> None:
     parser.add_argument("--model", type=Path, required=True, help="Path to SB3 SAC .zip file")
     parser.add_argument("--output", type=Path, required=True, help="Output .onnx file path")
     parser.add_argument("--opset", type=int, default=17)
+    parser.add_argument("--env-version", type=str, default="v1", choices=["v1", "v2"])
+    parser.add_argument("--track-smooth-sigma", type=float, default=None)
+    parser.add_argument("--profile-smooth-sigma", type=float, default=6.0)
+    parser.add_argument("--profile-scale", type=float, default=0.70)
+    parser.add_argument("--steer-param", type=str, default="raw", choices=["raw", "speed_dependent"])
     args = parser.parse_args()
-    export_sac_to_onnx(args.model, args.output, opset_version=args.opset)
+    kw = {
+        "env_version": args.env_version,
+        "profile_smooth_sigma_m": args.profile_smooth_sigma,
+        "profile_scale": args.profile_scale,
+        "steer_param": args.steer_param,
+    }
+    if args.track_smooth_sigma is not None:
+        kw["track_smooth_sigma_m"] = args.track_smooth_sigma
+    export_sac_to_onnx(args.model, args.output, opset_version=args.opset, env_kwargs=kw)
 
 
 if __name__ == "__main__":

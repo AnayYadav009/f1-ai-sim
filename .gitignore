@@ -6,6 +6,7 @@ __pycache__/
 .pytest_cache/
 runs/
 checkpoints/
+data/
 *.zip
 *.onnx
 .DS_Store

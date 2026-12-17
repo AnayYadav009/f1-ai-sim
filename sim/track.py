@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from scipy.interpolate import CubicSpline
+from scipy.ndimage import gaussian_filter1d
 
 
 def wrap_to_pi(angle: float | np.ndarray) -> float | np.ndarray:
@@ -29,8 +30,14 @@ class TrackProjection:
 class Track:
     """Closed-loop F1 circuit parameterized by true arc length s in [0, L_track)."""
 
-    def __init__(self, csv_path: str | Path, lut_spacing: float = 0.5) -> None:
+    def __init__(
+        self,
+        csv_path: str | Path,
+        lut_spacing: float = 0.5,
+        smooth_sigma_m: float | None = None,
+    ) -> None:
         self.csv_path = Path(csv_path)
+        self.smooth_sigma_m = smooth_sigma_m
         raw = np.loadtxt(self.csv_path, delimiter=",", comments="#", dtype=np.float64)
         if raw.ndim != 2 or raw.shape[1] < 4:
             raise ValueError(f"Expected at least 4 columns in {self.csv_path}, got shape {raw.shape}")
@@ -88,6 +95,26 @@ class Track:
         yk = np.append(cs_y_t(t_knots), cs_y_t(0.0))
         wrk = np.append(cs_wr_t(t_knots), cs_wr_t(0.0))
         wlk = np.append(cs_wl_t(t_knots), cs_wl_t(0.0))
+
+        if smooth_sigma_m is not None and smooth_sigma_m > 0.0:
+            ds_knot = self.length / n_knots
+            sigma_idx = float(smooth_sigma_m) / ds_knot
+            x_sm = gaussian_filter1d(xk[:-1], sigma=sigma_idx, mode="wrap")
+            y_sm = gaussian_filter1d(yk[:-1], sigma=sigma_idx, mode="wrap")
+            xk = np.append(x_sm, x_sm[0])
+            yk = np.append(y_sm, y_sm[0])
+            # Re-parameterize smoothed centerline by its true arc length
+            cs_x_sm = CubicSpline(s_knots, xk, bc_type="periodic")
+            cs_y_sm = CubicSpline(s_knots, yk, bc_type="periodic")
+            s_fine_sm = np.linspace(0.0, self.length, max(n_knots * 2, 4000), endpoint=True)
+            spd_sm = np.hypot(cs_x_sm(s_fine_sm, 1), cs_y_sm(s_fine_sm, 1))
+            ds_f = np.diff(s_fine_sm)
+            s_arc_sm = np.concatenate([[0.0], np.cumsum(0.5 * (spd_sm[:-1] + spd_sm[1:]) * ds_f)])
+            self.length = float(s_arc_sm[-1])
+            s_knots = np.linspace(0.0, self.length, n_knots + 1, endpoint=True)
+            u_knots = np.interp(s_knots[:-1], s_arc_sm, s_fine_sm)
+            xk = np.append(cs_x_sm(u_knots), cs_x_sm(0.0))
+            yk = np.append(cs_y_sm(u_knots), cs_y_sm(0.0))
 
         self.cs_x = CubicSpline(s_knots, xk, bc_type="periodic")
         self.cs_y = CubicSpline(s_knots, yk, bc_type="periodic")

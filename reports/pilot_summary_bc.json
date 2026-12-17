@@ -1,0 +1,150 @@
+{
+  "BC_SAC": {
+    "name": "BC_SAC",
+    "wall_s": 1076.5,
+    "sps": 185.8,
+    "aborted": null,
+    "bc_mse": 0.00010265427319342492,
+    "curve": [
+      {
+        "timesteps": 25000,
+        "wall_s": 126.1,
+        "sps": 198.3,
+        "mean_ep_rew": -11.216,
+        "corner_surv": 0.0,
+        "corner_survived": 0,
+        "corner_total": 20,
+        "laps": 0,
+        "ent_coef": 0.155272,
+        "critic_loss": 0.0416
+      },
+      {
+        "timesteps": 50000,
+        "wall_s": 251.7,
+        "sps": 198.7,
+        "mean_ep_rew": 1.541,
+        "corner_surv": 0.0,
+        "corner_survived": 0,
+        "corner_total": 20,
+        "laps": 0,
+        "ent_coef": 0.02642,
+        "critic_loss": 0.0682
+      },
+      {
+        "timesteps": 75000,
+        "wall_s": 395.0,
+        "sps": 189.9,
+        "mean_ep_rew": 15.365,
+        "corner_surv": 0.6,
+        "corner_survived": 12,
+        "corner_total": 20,
+        "laps": 0,
+        "ent_coef": 0.005369,
+        "critic_loss": 0.0442
+      },
+      {
+        "timesteps": 100000,
+        "wall_s": 530.9,
+        "sps": 188.3,
+        "mean_ep_rew": 28.231,
+        "corner_surv": 0.6,
+        "corner_survived": 12,
+        "corner_total": 20,
+        "laps": 0,
+        "ent_coef": 0.002999,
+        "critic_loss": 2.5579
+      },
+      {
+        "timesteps": 125000,
+        "wall_s": 659.1,
+        "sps": 189.7,
+        "mean_ep_rew": 42.808,
+        "corner_surv": 0.25,
+        "corner_survived": 5,
+        "corner_total": 20,
+        "laps": 0,
+        "ent_coef": 0.003478,
+        "critic_loss": 0.0239
+      },
+      {
+        "timesteps": 150000,
+        "wall_s": 795.2,
+        "sps": 188.6,
+        "mean_ep_rew": 56.054,
+        "corner_surv": 0.6,
+        "corner_survived": 12,
+        "corner_total": 20,
+        "laps": 0,
+        "ent_coef": 0.00336,
+        "critic_loss": 0.0419
+      },
+      {
+        "timesteps": 175000,
+        "wall_s": 934.9,
+        "sps": 187.2,
+        "mean_ep_rew": 68.196,
+        "corner_surv": 0.8,
+        "corner_survived": 16,
+        "corner_total": 20,
+        "laps": 0,
+        "ent_coef": 0.003417,
+        "critic_loss": 0.044
+      },
+      {
+        "timesteps": 200000,
+        "wall_s": 1076.5,
+        "sps": 185.8,
+        "mean_ep_rew": 79.61,
+        "corner_surv": 0.75,
+        "corner_survived": 15,
+        "corner_total": 20,
+        "laps": 0,
+        "ent_coef": 0.003239,
+        "critic_loss": 0.0192
+      }
+    ],
+    "diag": {
+      "causes": {
+        "offtrack": 0,
+        "heading": 0,
+        "stall": 20,
+        "truncated": 0
+      },
+      "mean_abs_steer_rate_rads": 1.2217031492262407,
+      "first_3_failures": [
+        {
+          "ep": 0,
+          "s_m": 904.9,
+          "v_kmh": 0.0,
+          "d_center": 2.01,
+          "kappa": 0.0001
+        },
+        {
+          "ep": 1,
+          "s_m": 900.2,
+          "v_kmh": 0.0,
+          "d_center": 1.69,
+          "kappa": 0.0001
+        },
+        {
+          "ep": 2,
+          "s_m": 2171.5,
+          "v_kmh": 0.0,
+          "d_center": 0.15,
+          "kappa": -0.006
+        }
+      ],
+      "eval_suite_surv": 0.8,
+      "eval_suite_survived": 16,
+      "eval_suite_total": 20,
+      "lap_results": [
+        {
+          "track": "Monza.csv",
+          "laps": 0,
+          "best_lap_s": null,
+          "offtrack_count": 0
+        }
+      ]
+    }
+  }
+}

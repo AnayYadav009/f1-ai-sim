@@ -15,7 +15,7 @@ import onnxruntime as ort
 import pygame
 
 from scripts.manual_drive import F1PygameRenderer
-from sim.env_single import F1SingleEnv
+from sim.env_single import F1SingleEnv, assert_obs_schema_matches
 
 
 def run_eval(
@@ -23,10 +23,42 @@ def run_eval(
     track_path: Path,
     laps: int = 5,
     headless: bool = False,
+    track_smooth_sigma_m: float | None = None,
+    env_version: str = "v1",
+    profile_smooth_sigma_m: float | None = 6.0,
+    profile_scale: float = 0.70,
+    steer_param: str = "raw",
+    eval_max_steps: int = 100_000,
 ) -> list[dict]:
     """Run autonomous ONNX inference for target number of laps and return lap summaries."""
     session = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
-    env = F1SingleEnv(track_path=track_path, render_mode=None if headless else "human", max_steps=100_000)
+    env_kw: dict = {
+        "track_path": track_path,
+        "render_mode": None if headless else "human",
+        "max_steps": eval_max_steps,
+        "env_version": env_version,
+        "profile_smooth_sigma_m": profile_smooth_sigma_m,
+        "profile_scale": profile_scale,
+        "steer_param": steer_param,
+    }
+    if track_smooth_sigma_m is not None:
+        env_kw["track_smooth_sigma_m"] = track_smooth_sigma_m
+    env = F1SingleEnv(**env_kw)
+    assert_obs_schema_matches(model_path, env)
+
+    in_shape = session.get_inputs()[0].shape
+    out_shape = session.get_outputs()[0].shape
+    expected_obs = int(env.observation_space.shape[0])
+    expected_act = int(env.action_space.shape[0])
+    if len(in_shape) != 2 or in_shape[1] != expected_obs:
+        raise ValueError(
+            f"ONNX input shape {in_shape} does not match env obs_dim={expected_obs} for {model_path}"
+        )
+    if len(out_shape) != 2 or out_shape[1] != expected_act:
+        raise ValueError(
+            f"ONNX output shape {out_shape} does not match env action_dim={expected_act} for {model_path}"
+        )
+
     obs, info = env.reset(options={"eval_mode": True})
 
     renderer = None if headless else F1PygameRenderer(title=f"F1 AI Replay — {track_path.name}")
@@ -109,9 +141,26 @@ def main() -> None:
     parser.add_argument("--track", type=Path, default=Path("tracks/Silverstone.csv"))
     parser.add_argument("--laps", type=int, default=5)
     parser.add_argument("--headless", action="store_true", help="Disable Pygame window for fast benchmarking")
+    parser.add_argument("--track-smooth-sigma", type=float, default=None)
+    parser.add_argument("--env-version", type=str, default="v1", choices=["v1", "v2"])
+    parser.add_argument("--profile-smooth-sigma", type=float, default=6.0)
+    parser.add_argument("--profile-scale", type=float, default=0.70)
+    parser.add_argument("--steer-param", type=str, default="raw", choices=["raw", "speed_dependent"])
+    parser.add_argument("--eval-max-steps", type=int, default=100_000)
     args = parser.parse_args()
 
-    records = run_eval(args.model, args.track, laps=args.laps, headless=args.headless)
+    records = run_eval(
+        args.model,
+        args.track,
+        laps=args.laps,
+        headless=args.headless,
+        track_smooth_sigma_m=args.track_smooth_sigma,
+        env_version=args.env_version,
+        profile_smooth_sigma_m=args.profile_smooth_sigma,
+        profile_scale=args.profile_scale,
+        steer_param=args.steer_param,
+        eval_max_steps=args.eval_max_steps,
+    )
     print_summary(records, args.track.name)
 
 

@@ -59,3 +59,27 @@ def test_projection_and_track_limits(oval_track: Track) -> None:
     proj_out = oval_track.project(cx - 9.0 * nx, cy - 9.0 * ny, s_prev=proj_c.s)
     assert np.isclose(proj_out.d_center, -9.0, atol=0.1)
     assert not oval_track.is_within_track_limits(proj_out)
+
+
+def test_track_smoothing_preserves_invariants(oval_csv_or_monza: Path | None = None) -> None:
+    oval_path = Path("tracks/test_oval.csv")
+    if not oval_path.exists():
+        pytest.skip("tracks/test_oval.csv not present")
+    raw = Track(oval_path, smooth_sigma_m=None)
+    sm = Track(oval_path, smooth_sigma_m=2.0)
+    assert np.all(np.diff(sm.s_lut) > 0.0)
+    assert np.isclose(sm.length, raw.length, atol=1.0)
+    assert np.max(np.abs(sm.kappa_lut)) <= np.max(np.abs(raw.kappa_lut)) + 1e-4
+
+    monza_path = Path("tracks/Monza.csv")
+    if monza_path.exists():
+        m_raw = Track(monza_path, smooth_sigma_m=None)
+        m_sm = Track(monza_path, smooth_sigma_m=2.0)
+        assert np.max(np.abs(m_sm.kappa_lut)) < np.max(np.abs(m_raw.kappa_lut))
+        dl = np.hypot(m_sm.left_bound[:, 0] - m_sm.x_lut, m_sm.left_bound[:, 1] - m_sm.y_lut)
+        dr = np.hypot(m_sm.right_bound[:, 0] - m_sm.x_lut, m_sm.right_bound[:, 1] - m_sm.y_lut)
+        assert np.allclose(dl, m_sm.w_left_lut, atol=1e-6)
+        assert np.allclose(dr, m_sm.w_right_lut, atol=1e-6)
+        assert np.allclose(m_sm.left_seg_p1, np.roll(m_sm.left_seg_p0, -1, axis=0))
+        w_inner = np.where(m_sm.kappa_lut >= 0.0, m_sm.w_left_lut, m_sm.w_right_lut)
+        assert np.max(np.abs(m_sm.kappa_lut) * w_inner) < 1.0

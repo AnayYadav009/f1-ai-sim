@@ -1,0 +1,23 @@
+{
+  "baseline": {
+    "causes": {
+      "offtrack": 0,
+      "heading": 0,
+      "stall": 0,
+      "truncated": 20
+    },
+    "mean_abs_steer_rate_rads": 0.02357197857040346,
+    "first_3_failures": [],
+    "eval_suite_surv": 0.0,
+    "eval_suite_survived": 0,
+    "eval_suite_total": 20,
+    "lap_results": [
+      {
+        "track": "Monza.csv",
+        "laps": 0,
+        "best_lap_s": null,
+        "offtrack_count": 1
+      }
+    ]
+  }
+}

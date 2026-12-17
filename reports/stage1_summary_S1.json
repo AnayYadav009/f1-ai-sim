@@ -1,0 +1,229 @@
+{
+  "name": "S1",
+  "total_steps_target": 500000,
+  "steps_completed": 325000,
+  "active_wall_s": 3192.5,
+  "active_sps": 56.1,
+  "k": 0.5,
+  "seed": 0,
+  "bc_mse": null,
+  "killed_reason": "Kill rule triggered at 325000: laps=0 and D3=8.3% < 25%",
+  "aborted_reason": null,
+  "best_model": "checkpoints\\stage1_S1\\best\\best_model.zip",
+  "diag": {
+    "d3": {
+      "corner_survival_rate": 0.6666666666666666,
+      "corner_survived": 40,
+      "corner_total": 60,
+      "wilson_ci_95": [
+        0.5406,
+        0.7727
+      ],
+      "lap_results": [
+        {
+          "track": "Monza.csv",
+          "laps": 0,
+          "best_lap_s": null,
+          "baseline_lap_s": 142.54,
+          "lap_ratio_to_baseline": null,
+          "offtrack_count": 0,
+          "steps": 1147,
+          "fail_cause": "stall",
+          "fail_s_m": 891.9,
+          "speed_ratio_mean": 0.633,
+          "speed_ratio_p10": 0.092,
+          "speed_ratio_p90": 0.929
+        }
+      ]
+    },
+    "causes": {
+      "offtrack": 12,
+      "heading": 1,
+      "stall": 7,
+      "truncated": 0
+    },
+    "mean_abs_steer_rate_rads": 0.3989,
+    "failures": [
+      {
+        "ep": 0,
+        "cause": "stall",
+        "s_m": 891.9,
+        "v_kmh": 0.0,
+        "d_center": 2.58,
+        "kappa": 0.0001,
+        "d1_spot": null
+      },
+      {
+        "ep": 1,
+        "cause": "offtrack",
+        "s_m": 5147.4,
+        "v_kmh": 53.4,
+        "d_center": 5.61,
+        "kappa": -0.0139,
+        "d1_spot": null
+      },
+      {
+        "ep": 2,
+        "cause": "stall",
+        "s_m": 893.1,
+        "v_kmh": 0.0,
+        "d_center": 2.73,
+        "kappa": 0.0001,
+        "d1_spot": null
+      },
+      {
+        "ep": 3,
+        "cause": "offtrack",
+        "s_m": 5148.3,
+        "v_kmh": 53.7,
+        "d_center": 5.6,
+        "kappa": -0.0137,
+        "d1_spot": null
+      },
+      {
+        "ep": 4,
+        "cause": "offtrack",
+        "s_m": 5148.6,
+        "v_kmh": 48.7,
+        "d_center": 5.58,
+        "kappa": -0.0136,
+        "d1_spot": null
+      },
+      {
+        "ep": 5,
+        "cause": "offtrack",
+        "s_m": 5148.0,
+        "v_kmh": 54.5,
+        "d_center": 5.6,
+        "kappa": -0.0137,
+        "d1_spot": null
+      },
+      {
+        "ep": 6,
+        "cause": "offtrack",
+        "s_m": 5149.3,
+        "v_kmh": 46.3,
+        "d_center": 5.56,
+        "kappa": -0.0134,
+        "d1_spot": null
+      },
+      {
+        "ep": 7,
+        "cause": "stall",
+        "s_m": 892.4,
+        "v_kmh": 0.0,
+        "d_center": 2.63,
+        "kappa": 0.0001,
+        "d1_spot": null
+      },
+      {
+        "ep": 8,
+        "cause": "offtrack",
+        "s_m": 5147.6,
+        "v_kmh": 54.3,
+        "d_center": 5.61,
+        "kappa": -0.0139,
+        "d1_spot": null
+      },
+      {
+        "ep": 9,
+        "cause": "offtrack",
+        "s_m": 5148.9,
+        "v_kmh": 48.4,
+        "d_center": 5.57,
+        "kappa": -0.0135,
+        "d1_spot": null
+      },
+      {
+        "ep": 10,
+        "cause": "heading",
+        "s_m": 3910.3,
+        "v_kmh": 21.8,
+        "d_center": -0.9,
+        "kappa": 0.0004,
+        "d1_spot": null
+      },
+      {
+        "ep": 11,
+        "cause": "offtrack",
+        "s_m": 5147.1,
+        "v_kmh": 54.2,
+        "d_center": 5.58,
+        "kappa": -0.014,
+        "d1_spot": null
+      },
+      {
+        "ep": 12,
+        "cause": "stall",
+        "s_m": 892.3,
+        "v_kmh": 0.0,
+        "d_center": 2.65,
+        "kappa": 0.0001,
+        "d1_spot": null
+      },
+      {
+        "ep": 13,
+        "cause": "stall",
+        "s_m": 892.6,
+        "v_kmh": 0.0,
+        "d_center": 2.69,
+        "kappa": 0.0001,
+        "d1_spot": null
+      },
+      {
+        "ep": 14,
+        "cause": "offtrack",
+        "s_m": 5153.2,
+        "v_kmh": 45.8,
+        "d_center": 5.6,
+        "kappa": -0.0125,
+        "d1_spot": null
+      },
+      {
+        "ep": 15,
+        "cause": "stall",
+        "s_m": 892.7,
+        "v_kmh": 0.0,
+        "d_center": 2.65,
+        "kappa": 0.0001,
+        "d1_spot": null
+      },
+      {
+        "ep": 16,
+        "cause": "stall",
+        "s_m": 892.9,
+        "v_kmh": 0.0,
+        "d_center": 2.69,
+        "kappa": 0.0001,
+        "d1_spot": null
+      },
+      {
+        "ep": 17,
+        "cause": "offtrack",
+        "s_m": 5148.9,
+        "v_kmh": 53.4,
+        "d_center": 5.57,
+        "kappa": -0.0135,
+        "d1_spot": null
+      },
+      {
+        "ep": 18,
+        "cause": "offtrack",
+        "s_m": 5149.8,
+        "v_kmh": 47.5,
+        "d_center": 5.58,
+        "kappa": -0.0133,
+        "d1_spot": null
+      },
+      {
+        "ep": 19,
+        "cause": "offtrack",
+        "s_m": 5147.9,
+        "v_kmh": 50.0,
+        "d_center": 5.57,
+        "kappa": -0.0138,
+        "d1_spot": null
+      }
+    ]
+  }
+}
