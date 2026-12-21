@@ -263,3 +263,222 @@ def test_v21_profile_curv_mode_schema_check(oval_csv: Path, tmp_path: Path) -> N
     assert_obs_schema_matches(art, env_sc)
     with pytest.raises(ValueError, match="profile_curv_mode"):
         assert_obs_schema_matches(art, env_lm)
+
+
+def test_v22_schema_dim_54_and_bounds(oval_csv: Path) -> None:
+    env = F1SingleEnv(track_path=oval_csv, env_version="v2.2", profile_curv_mode="steer_clip")
+    assert env.observation_space.shape == (54,)
+    schema = env.get_obs_schema()
+    assert schema["obs_dim"] == 54
+    assert len(schema["names"]) == 54
+    assert schema["names"][-2:] == ["margin_left", "margin_right"]
+    obs, _ = env.reset(seed=7)
+    assert obs.shape == (54,)
+    assert np.all(obs >= -1.0) and np.all(obs <= 1.0)
+    for _ in range(20):
+        obs, _, term, trunc, _ = env.step(np.array([0.2, 0.5], dtype=np.float32))
+        assert np.all(obs >= -1.0) and np.all(obs <= 1.0)
+        if term or trunc:
+            break
+
+
+def test_v22_invariant_matches_v21_rewards(oval_csv: Path) -> None:
+    """With all v2.2 limit flags off, rewards and first 52 obs dims match v2.1 exactly."""
+    kw = {
+        "track_path": oval_csv,
+        "profile_curv_mode": "steer_clip",
+        "steer_param": "speed_dependent",
+        "overspeed_shaping_k": 0.5,
+    }
+    env21 = F1SingleEnv(env_version="v2.1", **kw)
+    env22 = F1SingleEnv(env_version="v2.2", **kw)
+
+    obs21, _ = env21.reset(seed=123)
+    obs22, _ = env22.reset(seed=123)
+    np.testing.assert_allclose(obs22[:52], obs21, atol=1e-7)
+
+    rng = np.random.default_rng(99)
+    for _ in range(100):
+        act = rng.uniform(-0.8, 0.8, size=(2,)).astype(np.float32)
+        o21, r21, t21, tr21, _ = env21.step(act)
+        o22, r22, t22, tr22, _ = env22.step(act)
+        np.testing.assert_allclose(o22[:52], o21, atol=1e-7)
+        assert r22 == pytest.approx(r21, abs=1e-7)
+        assert t22 == t21 and tr22 == tr21
+        if t21 or tr21:
+            break
+
+
+def test_v22_margin_flag_ignored_in_eval(oval_csv: Path) -> None:
+    """Eval mode must ignore train_limit_margin_m and use true track limits."""
+    env = F1SingleEnv(
+        track_path=oval_csv,
+        env_version="v2.2",
+        train_limit_margin_m=4.5,
+        limit_penalty_mode="terminate",
+    )
+    env.reset(options={"eval_mode": True})
+    # Place car at d = 3.5m (< w=7.0 - 0.9 = 6.1m true limit, but > 7.0 - 4.5 - 0.9 = 1.6m train limit)
+    cx, cy, psi, _, _, _ = env.track.eval_centerline(0.0)
+    nx, ny = -np.sin(psi), np.cos(psi)
+    env.physics.reset(cx + 3.5 * nx, cy + 3.5 * ny, psi, vx=20.0)
+    env._proj = env.track.project(env.physics.state.x, env.physics.state.y, s_prev=None)
+    env._prev_s = env._proj.s
+    _, _, term, _, info = env.step(np.array([0.0, 0.0], dtype=np.float32))
+    assert not term
+    assert info["offtrack_count"] == 0
+
+
+def test_v22_event_penalty_fires_once_and_rearms(oval_csv: Path) -> None:
+    """Event penalty fires once on entry, not while staying out, and re-arms after 25 clean steps."""
+    from training.eval_suite import spawn_at_s
+
+    env_base = F1SingleEnv(
+        track_path=oval_csv,
+        env_version="v2.2",
+        train_limit_margin_m=2.0,
+        limit_penalty_mode="per_step",
+        reward_scale=0.1,
+    )
+    env_evt = F1SingleEnv(
+        track_path=oval_csv,
+        env_version="v2.2",
+        train_limit_margin_m=2.0,
+        limit_penalty_mode="event",
+        limit_event_penalty=5.0,
+        limit_rearm_steps=25,
+        reward_scale=0.1,
+    )
+    # test_oval has w=7.0; with margin=2.0, w_eff=5.0, wheel edge at d > 4.1. Spawn at d=4.5 (training mode!)
+    for e in (env_base, env_evt):
+        e.reset(seed=1)
+        spawn_at_s(e, 0.0, vx0=20.0, d_offset=4.5, d_psi=0.0)
+
+    act = np.array([0.0, 0.0], dtype=np.float32)
+    _, r_b1, _, _, _ = env_base.step(act)
+    _, r_e1, _, _, _ = env_evt.step(act)
+    assert (r_b1 - r_e1) == pytest.approx(5.0, abs=1e-4)
+
+    # Step 2 still outside -> event penalty must NOT fire again
+    _, r_b2, _, _, _ = env_base.step(act)
+    _, r_e2, _, _, _ = env_evt.step(act)
+    assert (r_b2 - r_e2) == pytest.approx(0.0, abs=1e-6)
+
+    # Move inside (d=0.0) for 25 steps to re-arm, then step outside again
+    for e in (env_base, env_evt):
+        spawn_at_s(e, 0.0, vx0=20.0, d_offset=0.0, d_psi=0.0)
+        e._limit_armed = env_evt._limit_armed if e is env_evt else True
+        e._clean_limit_steps = 0
+    for _ in range(25):
+        env_base.step(act)
+        env_evt.step(act)
+    assert env_evt._limit_armed is True
+
+    for e in (env_base, env_evt):
+        spawn_at_s(e, 0.0, vx0=20.0, d_offset=4.5, d_psi=0.0)
+    _, r_b3, _, _, _ = env_base.step(act)
+    _, r_e3, _, _, _ = env_evt.step(act)
+    assert (r_b3 - r_e3) == pytest.approx(5.0, abs=1e-4)
+
+
+def test_v22_margin_shaping_zero_beyond_m0(oval_csv: Path) -> None:
+    """Margin shaping is 0 when clearance >= m0 and quadratic when clearance < m0."""
+    from training.eval_suite import spawn_at_s
+
+    env0 = F1SingleEnv(track_path=oval_csv, env_version="v2.2", k_margin=0.0, m0=1.0, reward_scale=0.1)
+    envm = F1SingleEnv(track_path=oval_csv, env_version="v2.2", k_margin=0.05, m0=1.0, reward_scale=0.1)
+    act = np.array([0.0, 0.0], dtype=np.float32)
+
+    # At d=0.0 on oval (w=7.0), clearance = 7.0 - 0.9 = 6.1 >= 1.0 -> diff = 0
+    for e in (env0, envm):
+        e.reset(seed=1)
+        spawn_at_s(e, 0.0, vx0=20.0, d_offset=0.0, d_psi=0.0)
+    _, r0, _, _, _ = env0.step(act)
+    _, rm, _, _, _ = envm.step(act)
+    assert r0 == pytest.approx(rm, abs=1e-7)
+
+    # At d=5.6m (clearance = 7.0 - 5.6 - 0.9 = 0.5 < 1.0), scaled penalty = 0.1 * 0.05 * (0.5)^2 = 0.00125
+    # Note: spawn_at_s clips d_offset to 0.75 * w = 5.25, so set position directly after reset
+    for e in (env0, envm):
+        e.reset(seed=1)
+        cx, cy, psi, _, _, _ = e.track.eval_centerline(0.0)
+        nx, ny = -np.sin(psi), np.cos(psi)
+        e.physics.reset(cx + 5.6 * nx, cy + 5.6 * ny, psi, vx=20.0)
+        e._proj = e.track.project(e.physics.state.x, e.physics.state.y, s_prev=None)
+        e._prev_s = e._proj.s
+    _, r0_c, _, _, _ = env0.step(act)
+    _, rm_c, _, _, _ = envm.step(act)
+    assert (r0_c - rm_c) == pytest.approx(0.00125, abs=1e-5)
+
+
+def test_v22_margin_obs_use_true_widths(oval_csv: Path) -> None:
+    """Margin obs channels must use true widths in both training and eval regardless of train_limit_margin_m."""
+    env0 = F1SingleEnv(track_path=oval_csv, env_version="v2.2", train_limit_margin_m=0.0)
+    envm = F1SingleEnv(track_path=oval_csv, env_version="v2.2", train_limit_margin_m=0.4)
+    o0, _ = env0.reset(seed=11)
+    om, _ = envm.reset(seed=11)
+    np.testing.assert_allclose(o0, om, atol=1e-7)
+    act = np.array([0.2, 0.4], dtype=np.float32)
+    o0_s, _, _, _, _ = env0.step(act)
+    om_s, _, _, _, _ = envm.step(act)
+    np.testing.assert_allclose(o0_s, om_s, atol=1e-7)
+
+
+def test_v22_start_line_spawn_prob(oval_csv: Path) -> None:
+    """start_line_spawn_prob=1.0 spawns at (s=0, d=0, d_psi=0, vx=15) in training; eval unaffected."""
+    env = F1SingleEnv(track_path=oval_csv, env_version="v2.2", start_line_spawn_prob=1.0)
+    for s in range(5):
+        env.reset(seed=s)
+        assert env._proj.s == pytest.approx(0.0, abs=1e-3)
+        assert env._proj.d_center == pytest.approx(0.0, abs=1e-4)
+        assert env.physics.state.vx == pytest.approx(15.0, abs=1e-4)
+
+
+def test_stage3_flags_default_equivalence(oval_csv: Path) -> None:
+    """With same seed and 1k steps, default flags (omitted vs explicit) give identical SAC weights."""
+    import torch
+    from stable_baselines3 import SAC
+
+    def _run(explicit_defaults: bool) -> dict[str, torch.Tensor]:
+        kw = {
+            "track_path": oval_csv,
+            "env_version": "v2.2",
+            "profile_curv_mode": "steer_clip",
+            "steer_param": "speed_dependent",
+        }
+        if explicit_defaults:
+            kw.update(
+                {
+                    "train_limit_margin_m": 0.0,
+                    "limit_penalty_mode": "per_step",
+                    "limit_event_penalty": 5.0,
+                    "k_margin": 0.0,
+                    "start_line_spawn_prob": 0.0,
+                }
+            )
+        env = F1SingleEnv(**kw)
+        env.reset(seed=42)
+        env.action_space.seed(42)
+        model = SAC(
+            "MlpPolicy",
+            env,
+            learning_rate=3e-4,
+            buffer_size=250_000,
+            tau=0.005,
+            ent_coef="auto_0.05",
+            target_entropy="auto",
+            seed=42,
+            device="cpu",
+            verbose=0,
+        )
+        model.learn(total_timesteps=500)
+        return {k: v.detach().clone() for k, v in model.policy.state_dict().items()}
+
+    w_a = _run(False)
+    w_b = _run(False)
+    w_c = _run(True)
+    for k in w_a:
+        torch.testing.assert_close(w_a[k], w_b[k])
+        torch.testing.assert_close(w_a[k], w_c[k])
+
+

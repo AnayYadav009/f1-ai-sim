@@ -46,20 +46,38 @@ class F1SingleEnv(gym.Env):
         reward_scale: float | None = None,
         overspeed_shaping_k: float | None = None,
         profile_curv_mode: str = "sigma6",
+        train_limit_margin_m: float = 0.0,
+        limit_penalty_mode: str = "per_step",
+        limit_event_penalty: float = 5.0,
+        limit_rearm_steps: int = 25,
+        k_margin: float = 0.0,
+        m0: float = 1.0,
+        start_line_spawn_prob: float = 0.0,
     ) -> None:
         super().__init__()
-        if env_version not in ("v1", "v2", "v2.1"):
-            raise ValueError(f"Unsupported env_version={env_version!r}; expected 'v1', 'v2', or 'v2.1'.")
+        if env_version not in ("v1", "v2", "v2.1", "v2.2"):
+            raise ValueError(f"Unsupported env_version={env_version!r}; expected 'v1', 'v2', 'v2.1', or 'v2.2'.")
         if steer_param not in ("raw", "speed_dependent"):
             raise ValueError(f"Unsupported steer_param={steer_param!r}; expected 'raw' or 'speed_dependent'.")
         if profile_curv_mode not in ("sigma6", "local_max", "steer_clip"):
             raise ValueError(
                 f"Unsupported profile_curv_mode={profile_curv_mode!r}; expected 'sigma6', 'local_max', or 'steer_clip'."
             )
+        if limit_penalty_mode not in ("per_step", "event", "terminate"):
+            raise ValueError(
+                f"Unsupported limit_penalty_mode={limit_penalty_mode!r}; expected 'per_step', 'event', or 'terminate'."
+            )
 
-        is_v2_plus = env_version in ("v2", "v2.1")
+        is_v2_plus = env_version in ("v2", "v2.1", "v2.2")
         self.env_version = env_version
         self.profile_curv_mode = profile_curv_mode
+        self.train_limit_margin_m = float(train_limit_margin_m)
+        self.limit_penalty_mode = limit_penalty_mode
+        self.limit_event_penalty = float(limit_event_penalty)
+        self.limit_rearm_steps = int(limit_rearm_steps)
+        self.k_margin = float(k_margin)
+        self.m0 = float(m0)
+        self.start_line_spawn_prob = float(start_line_spawn_prob)
         if track_smooth_sigma_m is _SENTINEL:
             resolved_track_sigma: float | None = 2.0 if is_v2_plus else None
         else:
@@ -119,7 +137,7 @@ class F1SingleEnv(gym.Env):
         self.render_mode = render_mode
         self.max_steps = int(max_steps)
 
-        obs_dim = 52 if is_v2_plus else 29
+        obs_dim = 54 if env_version == "v2.2" else (52 if is_v2_plus else 29)
         self.observation_space = spaces.Box(low=-1.0, high=1.0, shape=(obs_dim,), dtype=np.float32)
         self.action_space = spaces.Box(
             low=np.array([-1.0, -1.0], dtype=np.float32),
@@ -142,6 +160,9 @@ class F1SingleEnv(gym.Env):
         self._best_lap_time: float | None = None
         self._offtrack_count: int = 0
         self._was_offtrack: bool = False
+        self._eval_mode: bool = False
+        self._limit_armed: bool = True
+        self._clean_limit_steps: int = 0
 
     @staticmethod
     def _compute_braking_approaches(track: Track) -> np.ndarray:
@@ -224,7 +245,17 @@ class F1SingleEnv(gym.Env):
         brake_dist_norm = float(d_grid[below[0]] / 250.0) if below.size > 0 else 1.0
         brake_feat = np.array([np.clip(brake_dist_norm, 0.0, 1.0)], dtype=np.float32)
 
-        obs = np.concatenate([ego, half_widths, lidar, curv_v2, v_deltas, brake_feat]).astype(np.float32)
+        parts = [ego, half_widths, lidar, curv_v2, v_deltas, brake_feat]
+        if self.env_version == "v2.2":
+            margin_feats = np.array(
+                [
+                    np.clip((proj.w_left - proj.d_center - 0.9) / max(proj.w_left, 1e-6), -1.0, 1.0),
+                    np.clip((proj.w_right + proj.d_center - 0.9) / max(proj.w_right, 1e-6), -1.0, 1.0),
+                ],
+                dtype=np.float32,
+            )
+            parts.append(margin_feats)
+        obs = np.concatenate(parts).astype(np.float32)
         return np.clip(obs, -1.0, 1.0)
 
     def _get_info(self) -> dict[str, Any]:
@@ -259,6 +290,8 @@ class F1SingleEnv(gym.Env):
             curv_names = [f"curv_{int(m)}m" for m in V2_CURVATURE_OFFSETS_M]
             v_names = [f"v_prof_diff_{int(m)}m" for m in V2_SPEED_LOOKAHEAD_M]
             names = ego_names + width_names + lidar_names + curv_names + v_names + ["brake_dist_norm"]
+            if self.env_version == "v2.2":
+                names = names + ["margin_left", "margin_right"]
 
         schema = {
             "env_version": self.env_version,
@@ -282,7 +315,7 @@ class F1SingleEnv(gym.Env):
                 "brake_dist": 250.0,
             },
         }
-        if self.env_version == "v2.1":
+        if self.env_version in ("v2.1", "v2.2"):
             schema["profile_curv_mode"] = self.profile_curv_mode
         return schema
 
@@ -292,6 +325,7 @@ class F1SingleEnv(gym.Env):
         super().reset(seed=seed)
 
         eval_mode = bool(options and options.get("eval_mode", False))
+        self._eval_mode = eval_mode
         if eval_mode:
             self.track = self._tracks[0]
             self.sensors = self._sensors_list[0]
@@ -317,28 +351,34 @@ class F1SingleEnv(gym.Env):
                 self._episode_profile_scale = self.profile_scale_cap
 
             braking_s = self._braking_s_list[idx]
-            is_braking_spawn = bool(braking_s.size > 0 and self.np_random.random() < 0.40)
-            if is_braking_spawn:
-                s0 = float(braking_s[int(self.np_random.integers(braking_s.size))])
+            if self.start_line_spawn_prob > 0.0 and self.np_random.random() < self.start_line_spawn_prob:
+                s0 = 0.0
+                d0 = 0.0
+                d_psi0 = 0.0
+                vx0 = 15.0
             else:
-                s0 = float(self.np_random.uniform(0.0, self.track.length))
-            _, _, _, wl0, wr0, kappa0 = self.track.eval_centerline(s0)
-
-            if self.env_version in ("v2", "v2.1"):
-                d0 = float(np.clip(self.np_random.uniform(-1.0, 1.0), -0.8 * wr0, 0.8 * wl0))
-                d_psi0 = float(self.np_random.uniform(-0.05, 0.05))
-                v_prof0 = float(self._sample_profile(s0))
+                is_braking_spawn = bool(braking_s.size > 0 and self.np_random.random() < 0.40)
                 if is_braking_spawn:
-                    vx0 = float(self.np_random.uniform(0.70, 1.05) * v_prof0)
+                    s0 = float(braking_s[int(self.np_random.integers(braking_s.size))])
                 else:
-                    vx0 = float(self.np_random.uniform(0.60, 1.05) * v_prof0)
-            else:
-                d0 = float(self.np_random.uniform(-0.3 * wr0, 0.3 * wl0))
-                d_psi0 = float(self.np_random.uniform(-0.15, 0.15))
-                if abs(kappa0) < 0.003:
-                    vx0 = float(self.np_random.uniform(55.0, 88.0))
+                    s0 = float(self.np_random.uniform(0.0, self.track.length))
+                _, _, _, wl0, wr0, kappa0 = self.track.eval_centerline(s0)
+
+                if self.env_version in ("v2", "v2.1", "v2.2"):
+                    d0 = float(np.clip(self.np_random.uniform(-1.0, 1.0), -0.8 * wr0, 0.8 * wl0))
+                    d_psi0 = float(self.np_random.uniform(-0.05, 0.05))
+                    v_prof0 = float(self._sample_profile(s0))
+                    if is_braking_spawn:
+                        vx0 = float(self.np_random.uniform(0.70, 1.05) * v_prof0)
+                    else:
+                        vx0 = float(self.np_random.uniform(0.60, 1.05) * v_prof0)
                 else:
-                    vx0 = float(self.np_random.uniform(20.0, 45.0))
+                    d0 = float(self.np_random.uniform(-0.3 * wr0, 0.3 * wl0))
+                    d_psi0 = float(self.np_random.uniform(-0.15, 0.15))
+                    if abs(kappa0) < 0.003:
+                        vx0 = float(self.np_random.uniform(55.0, 88.0))
+                    else:
+                        vx0 = float(self.np_random.uniform(20.0, 45.0))
 
         cx, cy, psi_track, _, _, _ = self.track.eval_centerline(s0)
         nx = -np.sin(psi_track)
@@ -362,6 +402,8 @@ class F1SingleEnv(gym.Env):
         self._best_lap_time = None
         self._offtrack_count = 0
         self._was_offtrack = False
+        self._limit_armed = True
+        self._clean_limit_steps = 0
 
         return self._get_obs(self._proj), self._get_info()
 
@@ -417,12 +459,35 @@ class F1SingleEnv(gym.Env):
 
         self._prev_s = proj.s
 
-        # Track limits & wheel-edge penalty
-        wheel_offtrack = (proj.d_center + 0.9 > proj.w_left) or (-proj.d_center + 0.9 > proj.w_right)
-        if wheel_offtrack and not self._was_offtrack:
+        # Track limits & wheel-edge penalty (eval always uses margin 0)
+        eff_margin = 0.0 if self._eval_mode else self.train_limit_margin_m
+        w_left_eff = proj.w_left - eff_margin
+        w_right_eff = proj.w_right - eff_margin
+        wheel_offtrack_true = (proj.d_center + 0.9 > proj.w_left) or (-proj.d_center + 0.9 > proj.w_right)
+        if wheel_offtrack_true and not self._was_offtrack:
             self._offtrack_count += 1
-        self._was_offtrack = wheel_offtrack
-        p_limit = 0.35 if wheel_offtrack else 0.0
+        self._was_offtrack = wheel_offtrack_true
+
+        wheel_offtrack_train = (proj.d_center + 0.9 > w_left_eff) or (-proj.d_center + 0.9 > w_right_eff)
+        p_limit = 0.35 if wheel_offtrack_train else 0.0
+
+        limit_event_pen = 0.0
+        if self.limit_penalty_mode == "event":
+            if wheel_offtrack_train:
+                self._clean_limit_steps = 0
+                if self._limit_armed:
+                    limit_event_pen = self.limit_event_penalty / max(self.reward_scale, 1e-9)
+                    self._limit_armed = False
+            else:
+                self._clean_limit_steps += 1
+                if self._clean_limit_steps >= self.limit_rearm_steps:
+                    self._limit_armed = True
+
+        margin_pen = 0.0
+        if self.k_margin > 0.0:
+            clearance = min(w_left_eff - proj.d_center - 0.9, w_right_eff + proj.d_center - 0.9)
+            if clearance < self.m0:
+                margin_pen = self.k_margin * ((self.m0 - clearance) / max(self.m0, 1e-9)) ** 2
 
         delta_norm = float(state.delta / self.params.delta_max)
         smooth_penalty = 0.10 * (delta_norm - self._prev_delta_norm) ** 2
@@ -436,7 +501,17 @@ class F1SingleEnv(gym.Env):
             v_prof_now = float(self._sample_profile(proj.s))
             overspeed_penalty = self.overspeed_shaping_k * max(0.0, state.vx - v_prof_now) / 100.0
 
-        reward = float(ds + lap_bonus - 0.05 - smooth_penalty - cmd_smooth_penalty - p_limit - overspeed_penalty)
+        reward = float(
+            ds
+            + lap_bonus
+            - 0.05
+            - smooth_penalty
+            - cmd_smooth_penalty
+            - p_limit
+            - limit_event_pen
+            - margin_pen
+            - overspeed_penalty
+        )
 
         # Stall counter
         if state.vx < 1.0:
@@ -450,7 +525,8 @@ class F1SingleEnv(gym.Env):
         spun_backward = heading_err > (np.pi / 2.0)
         stalled = self._stall_steps > 100
 
-        terminated = bool(center_offtrack or spun_backward or stalled)
+        limit_term = (self.limit_penalty_mode == "terminate") and wheel_offtrack_train
+        terminated = bool(center_offtrack or spun_backward or stalled or limit_term)
         if terminated:
             reward -= 150.0
 

@@ -107,16 +107,18 @@ def main() -> None:
     parser.add_argument("--model", type=Path, required=True, help="Path to SB3 SAC .zip file")
     parser.add_argument("--output", type=Path, required=True, help="Output .onnx file path")
     parser.add_argument("--opset", type=int, default=17)
-    parser.add_argument("--env-version", type=str, default="v1", choices=["v1", "v2"])
+    parser.add_argument("--env-version", type=str, default="v1", choices=["v1", "v2", "v2.1", "v2.2"])
     parser.add_argument("--track-smooth-sigma", type=float, default=None)
     parser.add_argument("--profile-smooth-sigma", type=float, default=6.0)
     parser.add_argument("--profile-scale", type=float, default=0.70)
+    parser.add_argument("--profile-curv-mode", type=str, default="sigma6", choices=["sigma6", "local_max", "steer_clip"])
     parser.add_argument("--steer-param", type=str, default="raw", choices=["raw", "speed_dependent"])
     args = parser.parse_args()
     kw = {
         "env_version": args.env_version,
         "profile_smooth_sigma_m": args.profile_smooth_sigma,
         "profile_scale": args.profile_scale,
+        "profile_curv_mode": args.profile_curv_mode,
         "steer_param": args.steer_param,
     }
     if args.track_smooth_sigma is not None:

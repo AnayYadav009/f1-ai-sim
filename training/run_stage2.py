@@ -18,10 +18,11 @@ if str(ROOT_DIR) not in sys.path:
 import numpy as np
 import torch
 from stable_baselines3 import SAC
-from stable_baselines3.common.callbacks import BaseCallback
+from stable_baselines3.common.callbacks import BaseCallback, CallbackList
 from stable_baselines3.common.vec_env import SubprocVecEnv
 
 from sim.env_single import F1SingleEnv, write_obs_schema
+from training.diag_callback import Stage3DiagCallback
 from training.run_pilot import make_env, write_run_snapshot
 from training.run_stage1 import bc_pretrain_and_preload
 
@@ -45,20 +46,24 @@ class Stage2Callback(BaseCallback):
         self,
         ckpt_dir: Path,
         csv_path: Path,
-        ckpt_freq_calls: int,
+        ckpt_freq_steps: int = 10_000,
         actor_freeze_steps: int = 15_000,
         start_timesteps: int = 0,
         critic_diverge_thresh: float = 1e6,
         rb_save_freq: int = 50_000,
+        min_ent_coef: float | None = None,
+        on_rb_save: Any = None,
     ) -> None:
         super().__init__(verbose=0)
         self.ckpt_dir = Path(ckpt_dir)
         self.csv_path = Path(csv_path)
-        self.ckpt_freq_calls = int(ckpt_freq_calls)
+        self.ckpt_freq_steps = int(ckpt_freq_steps)
         self.actor_freeze_steps = int(actor_freeze_steps)
         self.start_timesteps = int(start_timesteps)
         self.critic_diverge_thresh = float(critic_diverge_thresh)
         self.rb_save_freq = int(rb_save_freq)
+        self.min_log_ent_coef = math.log(min_ent_coef) if min_ent_coef is not None else None
+        self.on_rb_save = on_rb_save
         self._last_rb_step = start_timesteps
 
         self.ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -89,6 +94,10 @@ class Stage2Callback(BaseCallback):
             self._frozen = False
             print(f"  [Stage2] Unfroze actor at {steps} steps", flush=True)
 
+        if self.min_log_ent_coef is not None and getattr(self.model, "log_ent_coef", None) is not None:
+            with torch.no_grad():
+                self.model.log_ent_coef.clamp_(min=self.min_log_ent_coef)
+
         # Check critic loss for NaN / divergence
         logger_vals = getattr(self.model.logger, "name_to_value", {})
         c_loss = logger_vals.get("train/critic_loss")
@@ -98,10 +107,10 @@ class Stage2Callback(BaseCallback):
                 print(f"  [KILL] Critic loss diverged ({c_val}) at {steps} steps!", flush=True)
                 return False
 
-        # Save checkpoint every 10k steps
-        next_target = ((self._last_saved_step // 10_000) + 1) * 10_000
+        # Save checkpoint every ckpt_freq_steps
+        next_target = ((self._last_saved_step // self.ckpt_freq_steps) + 1) * self.ckpt_freq_steps
         if steps >= next_target:
-            snap_step = (steps // 10_000) * 10_000
+            snap_step = (steps // self.ckpt_freq_steps) * self.ckpt_freq_steps
             ckpt_path = self.ckpt_dir / f"ckpt_{snap_step}.zip"
             self.model.save(str(ckpt_path))
             self._last_saved_step = snap_step
@@ -119,6 +128,8 @@ class Stage2Callback(BaseCallback):
             if self.rb_save_freq > 0 and (snap_step - self._last_rb_step) >= self.rb_save_freq:
                 rb_path = self.ckpt_dir.parent / "replay_buffer.pkl"
                 self.model.save_replay_buffer(str(rb_path))
+                if self.on_rb_save is not None:
+                    self.on_rb_save()
                 self._last_rb_step = snap_step
                 print(f"  [rb {snap_step:>7d}] saved {rb_path}", flush=True)
         return True
@@ -133,6 +144,21 @@ def run_stage2_seed(
     resume: bool = True,
     device: str = "auto",
     rb_save_freq: int = 50_000,
+    ckpt_freq: int = 10_000,
+    diag_1k: bool = False,
+    target_entropy: float | str = "auto",
+    env_version: str = "v2",
+    profile_curv_mode: str = "sigma6",
+    demos_path: Path | None = None,
+    train_limit_margin_m: float = 0.0,
+    limit_penalty_mode: str = "per_step",
+    limit_event_penalty: float = 5.0,
+    k_margin: float = 0.0,
+    buffer_size: int = 250_000,
+    min_ent_coef: float | None = None,
+    tau: float = 0.005,
+    lr_schedule: str = "constant",
+    start_line_spawn_prob: float = 0.0,
 ) -> Path:
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("--device cuda requested but torch.cuda.is_available() is False.")
@@ -141,24 +167,26 @@ def run_stage2_seed(
     print(f"PyTorch device: {resolved_device} ({dev_detail})", flush=True)
 
     track = "tracks/Monza.csv"
-    demo_npz = ROOT_DIR / "data" / "demos_monza_v2_spd.npz"
+    demo_npz = demos_path if demos_path is not None else (ROOT_DIR / "data" / "demos_monza_v2_spd.npz")
     if not demo_npz.exists():
         raise FileNotFoundError(f"Missing BC demo file: {demo_npz}")
 
+    use_lr_linear = lr_decay or (lr_schedule == "linear")
     if run_dir_override is not None:
         run_dir = run_dir_override
     elif seed == 0:
         run_dir = ROOT_DIR / "checkpoints" / "stage1_S3"
     else:
-        suffix = "_lrdecay" if lr_decay else ""
+        suffix = "_lrdecay" if use_lr_linear else ""
         run_dir = ROOT_DIR / "checkpoints" / f"stage2_S3_seed{seed}{suffix}"
 
     ckpt_dir = run_dir / "ckpts"
-    csv_path = run_dir / f"stage2_S3_seed{seed}{'_lrdecay' if lr_decay else ''}.csv"
+    csv_path = run_dir / f"stage2_S3_seed{seed}{'_lrdecay' if use_lr_linear else ''}.csv"
     tb_dir = run_dir / "tb"
 
     env_kwargs: dict[str, Any] = {
-        "env_version": "v2",
+        "env_version": env_version,
+        "profile_curv_mode": profile_curv_mode,
         "track_smooth_sigma_m": 2.0,
         "profile_smooth_sigma_m": 6.0,
         "profile_scale": 0.70,
@@ -167,19 +195,34 @@ def run_stage2_seed(
         "overspeed_shaping_k": 0.5,
         "max_steps": 10_000,
     }
+    if env_version == "v2.2":
+        env_kwargs.update(
+            {
+                "train_limit_margin_m": train_limit_margin_m,
+                "limit_penalty_mode": limit_penalty_mode,
+                "limit_event_penalty": limit_event_penalty,
+                "k_margin": k_margin,
+                "start_line_spawn_prob": start_line_spawn_prob,
+            }
+        )
     schema_env = F1SingleEnv(track_path=track, **env_kwargs)
     write_obs_schema(run_dir / "model.zip", schema_env.get_obs_schema())
     write_run_snapshot(
         run_dir,
         seed=seed,
         config={
-            "name": f"S3_seed{seed}{'_lrdecay' if lr_decay else ''}",
+            "name": f"S3_seed{seed}{'_lrdecay' if use_lr_linear else ''}",
             "total_steps": total_steps,
             "gamma": 0.995,
             "demo_npz": str(demo_npz),
             "init_ent_coef": 0.05,
             "actor_freeze_steps": 15_000,
-            "lr_decay": lr_decay,
+            "lr_decay": use_lr_linear,
+            "lr_schedule": "linear" if use_lr_linear else "constant",
+            "buffer_size": buffer_size,
+            "min_ent_coef": min_ent_coef,
+            "tau": tau,
+            "target_entropy": target_entropy,
             "device": resolved_device,
             **env_kwargs,
         },
@@ -208,7 +251,7 @@ def run_stage2_seed(
                 print(f"  No replay_buffer.pkl; collecting 1000 warmup steps before updates", flush=True)
             reset_num = False
         else:
-            if lr_decay:
+            if use_lr_linear:
                 lr_sched = lambda prog_rem: 5e-5 + (3e-4 - 5e-5) * prog_rem
             else:
                 lr_sched = 3e-4  # type: ignore[assignment]
@@ -216,13 +259,13 @@ def run_stage2_seed(
                 policy="MlpPolicy",
                 env=vec_env,
                 learning_rate=lr_sched,
-                buffer_size=250_000,
+                buffer_size=buffer_size,
                 learning_starts=0,
                 batch_size=256,
                 gamma=0.995,
-                tau=0.005,
+                tau=tau,
                 ent_coef="auto_0.05",
-                target_entropy="auto",
+                target_entropy=target_entropy,
                 policy_kwargs={"net_arch": [256, 256]},
                 tensorboard_log=str(tb_dir),
                 verbose=0,
@@ -234,18 +277,32 @@ def run_stage2_seed(
 
         remaining = max(0, total_steps - start_steps)
         if remaining > 0:
-            cb = Stage2Callback(
+            diag_cb = None
+            if diag_1k:
+                diag_cb = Stage3DiagCallback(
+                    csv_path=run_dir / f"diag_1k_seed{seed}.csv",
+                    env_kwargs=env_kwargs,
+                    log_freq_steps=1_000,
+                    seed=seed,
+                    meta_path=run_dir / "replay_buffer_meta.npz",
+                )
+            s2_cb = Stage2Callback(
                 ckpt_dir=ckpt_dir,
                 csv_path=csv_path,
-                ckpt_freq_calls=max(1, 10_000 // n_envs),
+                ckpt_freq_steps=ckpt_freq,
                 actor_freeze_steps=15_000,
                 start_timesteps=start_steps,
                 rb_save_freq=rb_save_freq,
+                min_ent_coef=min_ent_coef,
+                on_rb_save=(diag_cb.save_metadata if diag_cb is not None else None),
             )
-            print(f"=== Running S3 seed={seed}: target={total_steps}, remaining={remaining}, lr_decay={lr_decay} ===", flush=True)
+            cb: BaseCallback | CallbackList = CallbackList([s2_cb, diag_cb]) if diag_cb is not None else s2_cb
+            print(f"=== Running S3 seed={seed}: target={total_steps}, remaining={remaining}, lr_decay={lr_decay}, diag_1k={diag_1k} ===", flush=True)
             model.learn(total_timesteps=remaining, callback=cb, reset_num_timesteps=reset_num)
             model.save(str(run_dir / "final_model.zip"))
             model.save_replay_buffer(str(run_dir / "replay_buffer.pkl"))
+            if diag_cb is not None:
+                diag_cb.save_metadata()
         else:
             print(f"=== S3 seed={seed} already at {start_steps}/{total_steps} ===", flush=True)
     finally:
@@ -264,7 +321,23 @@ def main() -> None:
     parser.add_argument("--no-resume", action="store_true")
     parser.add_argument("--device", type=str, default="auto", choices=["auto", "cpu", "cuda"])
     parser.add_argument("--rb-save-freq", type=int, default=50_000)
+    parser.add_argument("--ckpt-freq", type=int, default=10_000)
+    parser.add_argument("--diag-1k", action="store_true")
+    parser.add_argument("--target-entropy", type=str, default="auto")
+    parser.add_argument("--env-version", type=str, default="v2", choices=["v2", "v2.1", "v2.2"])
+    parser.add_argument("--profile-curv-mode", type=str, default="sigma6", choices=["sigma6", "local_max", "steer_clip"])
+    parser.add_argument("--demos", type=Path, default=None)
+    parser.add_argument("--train-limit-margin-m", type=float, default=0.0)
+    parser.add_argument("--limit-penalty-mode", type=str, default="per_step", choices=["per_step", "event", "terminate"])
+    parser.add_argument("--limit-event-penalty", type=float, default=5.0)
+    parser.add_argument("--k-margin", type=float, default=0.0)
+    parser.add_argument("--buffer-size", type=int, default=250_000)
+    parser.add_argument("--min-ent-coef", type=float, default=None)
+    parser.add_argument("--tau", type=float, default=0.005)
+    parser.add_argument("--lr-schedule", type=str, default="constant", choices=["constant", "linear"])
+    parser.add_argument("--start-line-spawn-prob", type=float, default=0.0)
     args = parser.parse_args()
+    te: float | str = "auto" if args.target_entropy == "auto" else float(args.target_entropy)
 
     run_stage2_seed(
         seed=args.seed,
@@ -275,6 +348,21 @@ def main() -> None:
         resume=not args.no_resume,
         device=args.device,
         rb_save_freq=args.rb_save_freq,
+        ckpt_freq=args.ckpt_freq,
+        diag_1k=args.diag_1k,
+        target_entropy=te,
+        env_version=args.env_version,
+        profile_curv_mode=args.profile_curv_mode,
+        demos_path=args.demos,
+        train_limit_margin_m=args.train_limit_margin_m,
+        limit_penalty_mode=args.limit_penalty_mode,
+        limit_event_penalty=args.limit_event_penalty,
+        k_margin=args.k_margin,
+        buffer_size=args.buffer_size,
+        min_ent_coef=args.min_ent_coef,
+        tau=args.tau,
+        lr_schedule=args.lr_schedule,
+        start_line_spawn_prob=args.start_line_spawn_prob,
     )
 
 

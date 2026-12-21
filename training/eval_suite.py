@@ -74,6 +74,8 @@ def spawn_at_s(
     env._best_lap_time = None
     env._offtrack_count = 0
     env._was_offtrack = False
+    env._limit_armed = True
+    env._clean_limit_steps = 0
     return env._get_obs(env._proj)
 
 

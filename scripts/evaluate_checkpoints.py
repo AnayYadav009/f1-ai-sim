@@ -36,6 +36,7 @@ def _load_env_kwargs(run_dir: Path) -> dict[str, Any]:
     cfg = snap.get("config", {})
     return {
         "env_version": cfg.get("env_version", "v2"),
+        "profile_curv_mode": cfg.get("profile_curv_mode", "sigma6"),
         "track_smooth_sigma_m": cfg.get("track_smooth_sigma_m", 2.0),
         "profile_smooth_sigma_m": cfg.get("profile_smooth_sigma_m", 6.0),
         "profile_scale": float(cfg.get("profile_scale", 0.70)),

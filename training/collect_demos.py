@@ -28,13 +28,16 @@ def collect_demos(
     seed: int = 42,
     episode_len: int = 4000,
     steer_param: str = "raw",
+    env_version: str = "v2",
+    profile_curv_mode: str = "sigma6",
 ) -> Path:
     rng = np.random.default_rng(seed)
     env = F1SingleEnv(
         track_path=track_path,
-        env_version="v2",
+        env_version=env_version,
         profile_scale=max(scales),
         profile_scale_sampling=False,
+        profile_curv_mode=profile_curv_mode,
         steer_param=steer_param,
         max_steps=episode_len,
     )
@@ -179,8 +182,18 @@ def main() -> None:
     parser.add_argument("--samples", type=int, default=300_000)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--steer-param", type=str, default="raw", choices=["raw", "speed_dependent"])
+    parser.add_argument("--env-version", type=str, default="v2", choices=["v2", "v2.1", "v2.2"])
+    parser.add_argument("--profile-curv-mode", type=str, default="sigma6", choices=["sigma6", "local_max", "steer_clip"])
     args = parser.parse_args()
-    collect_demos(args.track, args.out, target_samples=args.samples, seed=args.seed, steer_param=args.steer_param)
+    collect_demos(
+        args.track,
+        args.out,
+        target_samples=args.samples,
+        seed=args.seed,
+        steer_param=args.steer_param,
+        env_version=args.env_version,
+        profile_curv_mode=args.profile_curv_mode,
+    )
 
 
 if __name__ == "__main__":

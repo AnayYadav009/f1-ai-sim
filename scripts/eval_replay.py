@@ -28,6 +28,7 @@ def run_eval(
     profile_smooth_sigma_m: float | None = 6.0,
     profile_scale: float = 0.70,
     steer_param: str = "raw",
+    profile_curv_mode: str = "sigma6",
     eval_max_steps: int = 100_000,
 ) -> list[dict]:
     """Run autonomous ONNX inference for target number of laps and return lap summaries."""
@@ -39,6 +40,7 @@ def run_eval(
         "env_version": env_version,
         "profile_smooth_sigma_m": profile_smooth_sigma_m,
         "profile_scale": profile_scale,
+        "profile_curv_mode": profile_curv_mode,
         "steer_param": steer_param,
     }
     if track_smooth_sigma_m is not None:
@@ -142,9 +144,10 @@ def main() -> None:
     parser.add_argument("--laps", type=int, default=5)
     parser.add_argument("--headless", action="store_true", help="Disable Pygame window for fast benchmarking")
     parser.add_argument("--track-smooth-sigma", type=float, default=None)
-    parser.add_argument("--env-version", type=str, default="v1", choices=["v1", "v2"])
+    parser.add_argument("--env-version", type=str, default="v1", choices=["v1", "v2", "v2.1", "v2.2"])
     parser.add_argument("--profile-smooth-sigma", type=float, default=6.0)
     parser.add_argument("--profile-scale", type=float, default=0.70)
+    parser.add_argument("--profile-curv-mode", type=str, default="sigma6", choices=["sigma6", "local_max", "steer_clip"])
     parser.add_argument("--steer-param", type=str, default="raw", choices=["raw", "speed_dependent"])
     parser.add_argument("--eval-max-steps", type=int, default=100_000)
     args = parser.parse_args()
@@ -159,6 +162,7 @@ def main() -> None:
         profile_smooth_sigma_m=args.profile_smooth_sigma,
         profile_scale=args.profile_scale,
         steer_param=args.steer_param,
+        profile_curv_mode=args.profile_curv_mode,
         eval_max_steps=args.eval_max_steps,
     )
     print_summary(records, args.track.name)
