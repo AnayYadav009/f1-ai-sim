@@ -28,6 +28,24 @@ from training.eval_suite import (
 )
 
 
+def _load_env_kwargs_from_schema(schema_path: Path) -> dict[str, Any]:
+    if not schema_path.exists():
+        raise FileNotFoundError(f"Missing obs_schema.json at {schema_path}")
+    cfg = json.loads(schema_path.read_text(encoding="utf-8"))
+    return {
+        "env_version": cfg.get("env_version", "v2"),
+        "profile_curv_mode": cfg.get("profile_curv_mode", "sigma6"),
+        "track_smooth_sigma_m": cfg.get("track_smooth_sigma_m", 2.0),
+        "profile_smooth_sigma_m": cfg.get("profile_smooth_sigma_m", 6.0),
+        "profile_scale": float(cfg.get("profile_scale", 0.70)),
+        "profile_scale_sampling": False,
+        "steer_param": cfg.get("steer_param", "speed_dependent"),
+        "reward_scale": float(cfg.get("reward_scale", 0.1)),
+        "overspeed_shaping_k": float(cfg.get("overspeed_shaping_k", 0.5)),
+        "track_limit_mode": cfg.get("track_limit_mode", "strict_car"),
+    }
+
+
 def _load_env_kwargs(run_dir: Path) -> dict[str, Any]:
     snap_path = run_dir / "run_snapshot.json"
     if not snap_path.exists():
@@ -46,6 +64,45 @@ def _load_env_kwargs(run_dir: Path) -> dict[str, Any]:
         "overspeed_shaping_k": float(cfg.get("overspeed_shaping_k", 0.5)),
         "track_limit_mode": cfg.get("track_limit_mode", "strict_car"),
     }
+
+
+def _load_predictor(ckpt_path: Path, env: F1SingleEnv):
+    """Load an SB3 .zip or ONNX .onnx policy and return a deterministic predict(obs) callable."""
+    schema_target = (
+        ckpt_path
+        if (ckpt_path.parent / "obs_schema.json").exists()
+        else ckpt_path.parent.parent / "obs_schema.json"
+    )
+    assert_obs_schema_matches(schema_target, env)
+
+    if ckpt_path.suffix.lower() == ".onnx":
+        import onnxruntime as ort
+
+        session = ort.InferenceSession(str(ckpt_path), providers=["CPUExecutionProvider"])
+        in_shape = session.get_inputs()[0].shape
+        out_shape = session.get_outputs()[0].shape
+        expected_obs = int(env.observation_space.shape[0])
+        expected_act = int(env.action_space.shape[0])
+        if len(in_shape) != 2 or in_shape[1] != expected_obs:
+            raise ValueError(f"ONNX input shape {in_shape} != env obs_dim={expected_obs} for {ckpt_path}")
+        if len(out_shape) != 2 or out_shape[1] != expected_act:
+            raise ValueError(f"ONNX output shape {out_shape} != env action_dim={expected_act} for {ckpt_path}")
+
+        def _predict_onnx(obs: np.ndarray) -> np.ndarray:
+            return session.run(["action"], {"obs": obs.reshape(1, -1).astype(np.float32)})[0][0]
+
+        return _predict_onnx
+
+    import torch
+
+    torch.set_num_threads(1)
+    model = SAC.load(str(ckpt_path), device="cpu")
+
+    def _predict_sac(obs: np.ndarray) -> np.ndarray:
+        act, _ = model.predict(obs, deterministic=True)
+        return act
+
+    return _predict_sac
 
 
 def _classify_termination(env: F1SingleEnv, trunc: bool) -> str:
@@ -70,13 +127,9 @@ def evaluate_checkpoint_on_set(
     eval_max_steps: int = 50_000,
     top_n_corners: int = 10,
 ) -> dict[str, Any]:
-    """Evaluate one SAC checkpoint on either Set A (selection) or Set B (held-out)."""
-    import torch
-
-    torch.set_num_threads(1)
-    model = SAC.load(str(ckpt_path), device="cpu")
+    """Evaluate one SAC (.zip) or ONNX (.onnx) checkpoint on Set A or Set B."""
     env = F1SingleEnv(track_path=track_path, max_steps=eval_max_steps, **env_kwargs)
-    assert_obs_schema_matches(ckpt_path.parent.parent / "obs_schema.json" if not (ckpt_path.parent / "obs_schema.json").exists() else ckpt_path, env)
+    predict_fn = _load_predictor(ckpt_path, env)
 
     corners = find_sharpest_corners(env.track, top_n=top_n_corners)
 
@@ -100,7 +153,7 @@ def evaluate_checkpoint_on_set(
                 prev_s = env._prev_s
                 survived = True
                 for _ in range(3000):
-                    act, _ = model.predict(obs, deterministic=True)
+                    act = predict_fn(obs)
                     obs, _, term, trunc, _ = env.step(act)
                     ds = env._prev_s - prev_s
                     if ds < -0.5 * env.track.length:
@@ -148,7 +201,7 @@ def evaluate_checkpoint_on_set(
         prev_laps = 0
         cause = "truncated"
         for _ in range(eval_max_steps):
-            act, _ = model.predict(obs, deterministic=True)
+            act = predict_fn(obs)
             if float(act[1]) < -0.5:
                 brake_lt_neg05_steps += 1
             total_steps += 1
@@ -236,59 +289,118 @@ def discover_checkpoints(run_dir: Path, steps_arg: str) -> list[tuple[int, Path]
     return selected
 
 
-def _eval_worker(task: tuple[int, Path, str, Path, dict[str, Any], int]) -> tuple[str, dict[str, Any]]:
-    step, ckpt_path, s_name, track_path, env_kwargs, eval_max_steps = task
-    if s_name == "A":
-        res = evaluate_checkpoint_on_set(
-            ckpt_path,
-            track_path,
-            env_kwargs,
-            set_name="A",
-            n_jitter=3,
-            n_starts=6,
-            suite_seed=101,
-            starts_seed=201,
-            eval_max_steps=eval_max_steps,
-        )
-    else:
-        res = evaluate_checkpoint_on_set(
-            ckpt_path,
-            track_path,
-            env_kwargs,
-            set_name="B",
-            n_jitter=5,
-            n_starts=12,
-            suite_seed=2025,
-            starts_seed=3025,
-            eval_max_steps=eval_max_steps,
-        )
+def _eval_worker(
+    task: tuple[int, Path, str, Path, dict[str, Any], int, int, int, int, int],
+) -> tuple[str, dict[str, Any]]:
+    step, ckpt_path, s_name, track_path, env_kwargs, eval_max_steps, n_jitter, n_starts, suite_seed, starts_seed = task
+    res = evaluate_checkpoint_on_set(
+        ckpt_path,
+        track_path,
+        env_kwargs,
+        set_name=s_name,
+        n_jitter=n_jitter,
+        n_starts=n_starts,
+        suite_seed=suite_seed,
+        starts_seed=starts_seed,
+        eval_max_steps=eval_max_steps,
+    )
     res["step"] = step
+    res["suite_seed"] = suite_seed
+    res["starts_seed"] = starts_seed
     return s_name, res
 
 
+def _parse_int_list(raw: str | None) -> list[int] | None:
+    if not raw:
+        return None
+    return [int(x.strip()) for x in raw.split(",") if x.strip()]
+
+
+def _format_res_line(s_name: str, res: dict[str, Any]) -> str:
+    return (
+        f"[{s_name}] {res['checkpoint']} step={res['step']:>7d} seed={res['starts_seed']} | "
+        f"suite={res['suite_survived']:>3d}/{res['suite_total']} "
+        f"({res['suite_rate']*100:5.1f}% CI {res['wilson_ci_95']}) | "
+        f"clean5={res['starts_zero_wheel_edge_5_laps']:>2d}/{res['n_starts']} "
+        f"(5laps={res['starts_5_laps']:>2d}/{res['n_starts']}) | "
+        f"tot_laps={res['total_laps']:>2d} | best={res['best_lap_s']}s | "
+        f"sr={res['speed_ratio_mean']:.3f} | we/lap={res['wheel_edge_events_per_lap']:.2f} | "
+        f"brk<-0.5={res['frac_pedal_lt_neg05']:.3f}"
+    )
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Offline checkpoint evaluator (Set A & Set B).")
-    parser.add_argument("--run-dir", type=Path, required=True)
+    parser = argparse.ArgumentParser(description="Offline checkpoint evaluator (Set A & Set B; .zip or .onnx).")
+    parser.add_argument("--run-dir", type=Path, default=None)
+    parser.add_argument("--onnx", type=Path, nargs="+", default=None, help="One or more .onnx models to evaluate")
     parser.add_argument("--track", type=Path, default=Path("tracks/Monza.csv"))
     parser.add_argument("--steps", type=str, default="all", help="Comma-separated step counts or 'all'")
     parser.add_argument("--set", dest="eval_set", type=str, default="B", choices=["A", "B", "both"])
+    parser.add_argument("--suite-seed", type=int, default=None, help="Override corner-suite RNG seed")
+    parser.add_argument("--starts-seeds", type=str, default=None, help="Comma-separated start-line RNG seeds")
+    parser.add_argument("--n-jitter", type=int, default=None, help="Override corner-suite jitter count")
+    parser.add_argument("--n-starts", type=int, default=None, help="Override start-line episode count per seed")
+    parser.add_argument(
+        "--track-limit-mode",
+        type=str,
+        default=None,
+        choices=["strict_car", "center", "f1_four_wheels"],
+        help="Override track_limit_mode",
+    )
     parser.add_argument("--eval-max-steps", type=int, default=50_000)
     parser.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 4))
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args()
 
-    env_kwargs = _load_env_kwargs(args.run_dir)
-    ckpts = discover_checkpoints(args.run_dir, args.steps)
+    if args.run_dir is None and not args.onnx:
+        parser.error("Either --run-dir or --onnx must be provided.")
+
+    if args.run_dir is not None:
+        env_kwargs = _load_env_kwargs(args.run_dir)
+    else:
+        schema_path = args.onnx[0].parent / "obs_schema.json"
+        env_kwargs = _load_env_kwargs_from_schema(schema_path)
+    if args.track_limit_mode is not None:
+        env_kwargs["track_limit_mode"] = args.track_limit_mode
+
+    if args.onnx:
+        ckpts = [(_step_from_name(p), p) for p in args.onnx]
+    else:
+        ckpts = discover_checkpoints(args.run_dir, args.steps)
     if not ckpts:
-        raise RuntimeError(f"No checkpoints found in {args.run_dir / 'ckpts'}")
+        raise RuntimeError("No checkpoints/models found to evaluate.")
 
     sets_to_run = ["A", "B"] if args.eval_set == "both" else [args.eval_set]
+    starts_seeds_override = _parse_int_list(args.starts_seeds)
     results: dict[str, list[dict[str, Any]]] = {s: [] for s in sets_to_run}
-    tasks = [
-        (step, ckpt_path, s_name, args.track, env_kwargs, args.eval_max_steps)
-        for step, ckpt_path in ckpts
-        for s_name in sets_to_run
-    ]
+    tasks: list[tuple[int, Path, str, Path, dict[str, Any], int, int, int, int, int]] = []
+    for step, ckpt_path in ckpts:
+        for s_name in sets_to_run:
+            def_jitter = 3 if s_name == "A" else 5
+            def_starts = 6 if s_name == "A" else 12
+            def_suite_seed = 101 if s_name == "A" else 2025
+            def_starts_seeds = [201] if s_name == "A" else [3025]
+
+            n_jitter = def_jitter if args.n_jitter is None else args.n_jitter
+            n_starts = def_starts if args.n_starts is None else args.n_starts
+            suite_seed = def_suite_seed if args.suite_seed is None else args.suite_seed
+            starts_seeds = starts_seeds_override if starts_seeds_override is not None else def_starts_seeds
+
+            for idx, st_seed in enumerate(starts_seeds):
+                tasks.append(
+                    (
+                        step,
+                        ckpt_path,
+                        s_name,
+                        args.track,
+                        env_kwargs,
+                        args.eval_max_steps,
+                        n_jitter if idx == 0 else 0,
+                        n_starts,
+                        suite_seed,
+                        st_seed,
+                    )
+                )
 
     t0 = time.perf_counter()
     workers = max(1, min(args.workers, len(tasks)))
@@ -296,36 +408,22 @@ def main() -> None:
         for t in tasks:
             s_name, res = _eval_worker(t)
             results[s_name].append(res)
-            print(
-                f"[{s_name}] step={res['step']:>7d} | suite={res['suite_survived']:>3d}/{res['suite_total']} "
-                f"({res['suite_rate']*100:5.1f}% CI {res['wilson_ci_95']}) | "
-                f"5laps={res['starts_5_laps']:>2d}/{res['n_starts']} | "
-                f"tot_laps={res['total_laps']:>2d} | best={res['best_lap_s']}s | "
-                f"sr={res['speed_ratio_mean']:.3f} | we/lap={res['wheel_edge_events_per_lap']:.2f} | "
-                f"brk<-0.5={res['frac_pedal_lt_neg05']:.3f}",
-                flush=True,
-            )
+            print(_format_res_line(s_name, res), flush=True)
     else:
         with ProcessPoolExecutor(max_workers=workers) as ex:
             futs = [ex.submit(_eval_worker, t) for t in tasks]
             for fut in as_completed(futs):
                 s_name, res = fut.result()
                 results[s_name].append(res)
-                print(
-                    f"[{s_name}] step={res['step']:>7d} | suite={res['suite_survived']:>3d}/{res['suite_total']} "
-                    f"({res['suite_rate']*100:5.1f}% CI {res['wilson_ci_95']}) | "
-                    f"5laps={res['starts_5_laps']:>2d}/{res['n_starts']} | "
-                    f"tot_laps={res['total_laps']:>2d} | best={res['best_lap_s']}s | "
-                    f"sr={res['speed_ratio_mean']:.3f} | we/lap={res['wheel_edge_events_per_lap']:.2f} | "
-                    f"brk<-0.5={res['frac_pedal_lt_neg05']:.3f}",
-                    flush=True,
-                )
+                print(_format_res_line(s_name, res), flush=True)
         for s_name in sets_to_run:
-            results[s_name].sort(key=lambda r: r["step"])
+            results[s_name].sort(key=lambda r: (r["checkpoint"], r["step"], r["starts_seed"]))
 
-    out_path = args.out or (args.run_dir / f"eval_checkpoints_{args.eval_set}.json")
+    default_dir = args.run_dir if args.run_dir is not None else args.onnx[0].parent
+    out_path = args.out or (default_dir / f"eval_checkpoints_{args.eval_set}.json")
     payload = {
-        "run_dir": str(args.run_dir),
+        "run_dir": str(args.run_dir) if args.run_dir is not None else None,
+        "onnx": [str(p) for p in args.onnx] if args.onnx else None,
         "track": str(args.track),
         "env_kwargs": env_kwargs,
         "elapsed_s": round(time.perf_counter() - t0, 2),

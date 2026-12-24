@@ -638,3 +638,54 @@ def test_full_lap_required_for_counting_and_timing(spawn_s: float, expect_first_
 
     assert lap1_time is not None and lap1_time > 135.0
 
+
+@pytest.mark.parametrize("spawn_frac", [0.05, 0.20, 0.80])
+def test_partial_lap_training_mode_not_counted_or_timed(oval_csv: Path, spawn_frac: float) -> None:
+    """Spawning at 5%, 20%, or 80% in training mode and crossing the line must not count or time the partial lap."""
+    from sim.baseline_driver import BaselineDriver
+    from training.eval_suite import spawn_at_s
+
+    env = F1SingleEnv(
+        track_path=oval_csv,
+        max_steps=10_000,
+        env_version="v2.2",
+        profile_curv_mode="steer_clip",
+        track_limit_mode="strict_car",
+    )
+    driver = BaselineDriver(
+        env.track,
+        env.params,
+        speed_scale=0.70,
+        safety_factor=0.9,
+        profile_smooth_sigma_m=6.0,
+        profile_curv_mode="steer_clip",
+    )
+    env.reset(seed=42)
+    assert env._eval_mode is False
+    driver.reset()
+
+    s0 = spawn_frac * env.track.length
+    spawn_at_s(env, s0, float(env._sample_profile(s0)))
+    assert env._eval_mode is False
+
+    prev_s = env._prev_s
+    crossed = False
+    for _ in range(5000):
+        st = env.physics.state
+        act = driver.act(st.x, st.y, st.psi, st.vx, env._proj.s, r=st.r)
+        _, _, term, trunc, info = env.step(act)
+        assert not term and not trunc
+        cur_s = env._proj.s
+        if prev_s > 0.7 * env.track.length and cur_s < 0.3 * env.track.length:
+            crossed = True
+            assert info["lap_count"] == 0
+            assert info["last_lap_time"] is None
+            assert info["best_lap_time"] is None
+            assert env._current_lap_time == pytest.approx(0.0, abs=1e-9)
+            assert env._lap_distance == pytest.approx(cur_s, abs=1e-6)
+            break
+        prev_s = cur_s
+
+    assert crossed is True
+
+
