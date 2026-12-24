@@ -603,11 +603,11 @@ def assert_obs_schema_matches(artifact_path: Path, env: F1SingleEnv) -> None:
     for key in ("env_version", "obs_dim", "action_dim", "track_smooth_sigma_m", "names", "scaling"):
         if saved.get(key) != expected.get(key):
             mismatches.append(f"{key}: saved={saved.get(key)!r} != env={expected.get(key)!r}")
-    if expected.get("env_version") in ("v2", "v2.1"):
+    if expected.get("env_version") in ("v2", "v2.1", "v2.2"):
         for key in ("profile_smooth_sigma_m", "profile_scale", "steer_param"):
             if saved.get(key) != expected.get(key):
                 mismatches.append(f"{key}: saved={saved.get(key)!r} != env={expected.get(key)!r}")
-    if expected.get("env_version") == "v2.1":
+    if expected.get("env_version") in ("v2.1", "v2.2"):
         if saved.get("profile_curv_mode") != expected.get("profile_curv_mode"):
             mismatches.append(
                 f"profile_curv_mode: saved={saved.get('profile_curv_mode')!r} != env={expected.get('profile_curv_mode')!r}"

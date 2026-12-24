@@ -24,6 +24,7 @@ from training.diag_callback import Stage3DiagCallback
 from training.run_stage1 import (
     _prevent_sleep,
     bc_pretrain_and_preload,
+    preload_demos_into_replay_buffer,
     validate_replay_buffer_track_limit_mode,
 )
 from training.train import make_env, write_run_snapshot
@@ -63,6 +64,7 @@ class Stage2Callback(BaseCallback):
                 csv.writer(f).writerow(["steps", "active_sps", "critic_loss", "actor_loss", "ent_coef"])
 
         self._frozen = False
+        self._freeze_until = 0
         self._active_t0 = time.perf_counter()
         self._active_s0 = start_timesteps
         self._last_saved_step = start_timesteps
@@ -70,15 +72,17 @@ class Stage2Callback(BaseCallback):
     def _on_training_start(self) -> None:
         self._active_t0 = time.perf_counter()
         self._active_s0 = int(self.num_timesteps)
-        if self.actor_freeze_steps > 0 and int(self.num_timesteps) < self.actor_freeze_steps:
+        freeze_until = self.start_timesteps + self.actor_freeze_steps
+        if self.actor_freeze_steps > 0 and int(self.num_timesteps) < freeze_until:
             for p in self.model.policy.actor.parameters():
                 p.requires_grad_(False)
             self._frozen = True
-            print(f"  [Stage2] Actor frozen for critic warm-up until {self.actor_freeze_steps} steps", flush=True)
+            self._freeze_until = freeze_until
+            print(f"  [Stage2] Actor frozen for critic warm-up until {freeze_until} steps", flush=True)
 
     def _on_step(self) -> bool:
         steps = int(self.num_timesteps)
-        if self._frozen and steps >= self.actor_freeze_steps:
+        if self._frozen and steps >= self._freeze_until:
             for p in self.model.policy.actor.parameters():
                 p.requires_grad_(True)
             self._frozen = False
@@ -150,6 +154,10 @@ def run_stage2_seed(
     lr_schedule: str = "constant",
     start_line_spawn_prob: float = 0.0,
     track_limit_mode: str = "strict_car",
+    track: str = "tracks/Monza.csv",
+    init_ckpt: Path | None = None,
+    preload_demos: list[Path] | None = None,
+    actor_freeze_steps: int | None = None,
 ) -> Path:
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("--device cuda requested but torch.cuda.is_available() is False.")
@@ -157,9 +165,12 @@ def run_stage2_seed(
     dev_detail = torch.cuda.get_device_name(0) if resolved_device == "cuda" else "cpu"
     print(f"PyTorch device: {resolved_device} ({dev_detail})", flush=True)
 
-    track = "tracks/Monza.csv"
+    track_list = [t.strip() for t in str(track).split(",") if t.strip()]
+    if not track_list:
+        raise ValueError("At least one track must be provided via --track.")
+
     demo_npz = demos_path if demos_path is not None else (ROOT_DIR / "data" / "demos_monza_v2_spd.npz")
-    if not demo_npz.exists():
+    if init_ckpt is None and not demo_npz.exists():
         raise FileNotFoundError(f"Missing BC demo file: {demo_npz}")
 
     use_lr_linear = lr_decay or (lr_schedule == "linear")
@@ -197,20 +208,24 @@ def run_stage2_seed(
                 "start_line_spawn_prob": start_line_spawn_prob,
             }
         )
-    schema_env = F1SingleEnv(track_path=track, **env_kwargs)
+    schema_env = F1SingleEnv(track_path=track_list[0], **env_kwargs)
     if resume and (run_dir / "replay_buffer.pkl").exists() and ckpt_dir.exists() and list(ckpt_dir.glob("ckpt_*.zip")):
         validate_replay_buffer_track_limit_mode(run_dir, track_limit_mode)
     write_obs_schema(run_dir / "model.zip", schema_env.get_obs_schema())
+    eff_freeze = (15_000 if init_ckpt is None else 0) if actor_freeze_steps is None else int(actor_freeze_steps)
     write_run_snapshot(
         run_dir,
         seed=seed,
         config={
             "name": f"S3_seed{seed}{'_lrdecay' if use_lr_linear else ''}",
+            "track": track_list,
             "total_steps": total_steps,
             "gamma": 0.995,
-            "demo_npz": str(demo_npz),
+            "demo_npz": str(demo_npz) if init_ckpt is None else None,
+            "init_ckpt": str(init_ckpt) if init_ckpt is not None else None,
+            "preload_demos": [str(p) for p in preload_demos] if preload_demos else [],
             "init_ent_coef": 0.05,
-            "actor_freeze_steps": 15_000,
+            "actor_freeze_steps": eff_freeze,
             "lr_decay": use_lr_linear,
             "lr_schedule": "linear" if use_lr_linear else "constant",
             "buffer_size": buffer_size,
@@ -222,7 +237,9 @@ def run_stage2_seed(
         },
     )
 
-    vec_env = SubprocVecEnv([make_env(track, i, seed, env_kwargs=env_kwargs) for i in range(n_envs)])
+    vec_env = SubprocVecEnv(
+        [make_env(track_list[i % len(track_list)], i, seed, env_kwargs=env_kwargs) for i in range(n_envs)]
+    )
     _prevent_sleep(True)
     try:
         latest_ckpt = None
@@ -243,6 +260,24 @@ def run_stage2_seed(
             else:
                 model.learning_starts = start_steps + 1000
                 print(f"  No replay_buffer.pkl; collecting 1000 warmup steps before updates", flush=True)
+            reset_num = False
+        elif init_ckpt is not None:
+            print(f"\n=== Initializing S3 seed={seed} from {init_ckpt} ===", flush=True)
+            model = SAC.load(str(init_ckpt), env=vec_env, tensorboard_log=str(tb_dir), device=resolved_device)
+            start_steps = int(model.num_timesteps)
+            rb_candidates = [init_ckpt.parent / "replay_buffer.pkl", init_ckpt.parent.parent / "replay_buffer.pkl"]
+            rb_found = next((p for p in rb_candidates if p.exists()), None)
+            if rb_found is not None:
+                validate_replay_buffer_track_limit_mode(rb_found.parent, track_limit_mode)
+                model.load_replay_buffer(str(rb_found))
+                print(f"  Loaded init replay buffer {rb_found} ({model.replay_buffer.size()} transitions)", flush=True)
+            else:
+                model.learning_starts = start_steps + 1000
+                print(f"  No init replay_buffer.pkl found; collecting 1000 warmup steps before updates", flush=True)
+            if preload_demos:
+                for dp in preload_demos:
+                    preload_demos_into_replay_buffer(model, dp, expected_track_limit_mode=track_limit_mode)
+                print(f"  Replay buffer size after preload: {model.replay_buffer.size()} transitions", flush=True)
             reset_num = False
         else:
             if use_lr_linear:
@@ -284,7 +319,7 @@ def run_stage2_seed(
                 ckpt_dir=ckpt_dir,
                 csv_path=csv_path,
                 ckpt_freq_steps=ckpt_freq,
-                actor_freeze_steps=15_000,
+                actor_freeze_steps=eff_freeze if latest_ckpt is None else 0,
                 start_timesteps=start_steps,
                 rb_save_freq=rb_save_freq,
                 min_ent_coef=min_ent_coef,
@@ -336,6 +371,10 @@ def main() -> None:
         default="strict_car",
         choices=["strict_car", "center", "f1_four_wheels"],
     )
+    parser.add_argument("--track", type=str, default="tracks/Monza.csv", help="Track CSV or comma-separated tracks")
+    parser.add_argument("--init-ckpt", type=Path, default=None, help="External .zip checkpoint to initialize from")
+    parser.add_argument("--preload-demos", type=Path, nargs="+", default=None, help="Demo .npz files to preload into RB")
+    parser.add_argument("--actor-freeze-steps", type=int, default=None, help="Override actor freeze duration")
     args = parser.parse_args()
     te: float | str = "auto" if args.target_entropy == "auto" else float(args.target_entropy)
 
@@ -364,6 +403,10 @@ def main() -> None:
         lr_schedule=args.lr_schedule,
         start_line_spawn_prob=args.start_line_spawn_prob,
         track_limit_mode=args.track_limit_mode,
+        track=args.track,
+        init_ckpt=args.init_ckpt,
+        preload_demos=args.preload_demos,
+        actor_freeze_steps=args.actor_freeze_steps,
     )
 
 

@@ -398,6 +398,39 @@ def validate_replay_buffer_track_limit_mode(run_dir: Path, expected_mode: str) -
         )
 
 
+def preload_demos_into_replay_buffer(
+    model: SAC,
+    demo_npz: Path,
+    expected_track_limit_mode: str = "strict_car",
+) -> int:
+    """Validate demo schema and append its transitions into `model.replay_buffer`."""
+    data = np.load(demo_npz)
+    validate_demo_track_limit_mode(demo_npz, data, expected_track_limit_mode)
+    obs = data["obs"]
+    next_obs = data["next_obs"]
+    act = data["action"]
+    rew = data["reward"]
+    done = data["done"]
+
+    n_envs_rb = model.replay_buffer.n_envs
+    cap_steps = min(len(obs) // n_envs_rb, model.replay_buffer.buffer_size)
+    empty_infos = [{} for _ in range(n_envs_rb)]
+    for step in range(cap_steps):
+        s = step * n_envs_rb
+        e = s + n_envs_rb
+        model.replay_buffer.add(
+            obs[s:e],
+            next_obs[s:e],
+            act[s:e],
+            rew[s:e],
+            done[s:e].astype(np.float32),
+            empty_infos,
+        )
+    added = cap_steps * n_envs_rb
+    print(f"  Preloaded {added} demo transitions from {demo_npz} into SAC replay buffer.")
+    return added
+
+
 def bc_pretrain_and_preload(
     model: SAC,
     demo_npz: Path,
@@ -409,10 +442,7 @@ def bc_pretrain_and_preload(
     data = np.load(demo_npz)
     validate_demo_track_limit_mode(demo_npz, data, expected_track_limit_mode)
     obs = data["obs"]
-    next_obs = data["next_obs"]
     act = data["action"]
-    rew = data["reward"]
-    done = data["done"]
 
     device = model.device
     actor = model.policy.actor
@@ -438,21 +468,7 @@ def bc_pretrain_and_preload(
         final_mse = float(np.mean(losses))
         print(f"  [BC epoch {ep+1}/{epochs}] MSE = {final_mse:.5f}")
 
-    n_envs_rb = model.replay_buffer.n_envs
-    cap_steps = min(n // n_envs_rb, model.replay_buffer.buffer_size)
-    empty_infos = [{} for _ in range(n_envs_rb)]
-    for step in range(cap_steps):
-        s = step * n_envs_rb
-        e = s + n_envs_rb
-        model.replay_buffer.add(
-            obs[s:e],
-            next_obs[s:e],
-            act[s:e],
-            rew[s:e],
-            done[s:e].astype(np.float32),
-            empty_infos,
-        )
-    print(f"  Preloaded {cap_steps * n_envs_rb} demo transitions into SAC replay buffer.")
+    preload_demos_into_replay_buffer(model, demo_npz, expected_track_limit_mode=expected_track_limit_mode)
     return final_mse
 
 

@@ -689,3 +689,110 @@ def test_partial_lap_training_mode_not_counted_or_timed(oval_csv: Path, spawn_fr
     assert crossed is True
 
 
+def test_v22_obs_schema_mismatch_detected(tmp_path: Path, oval_csv: Path) -> None:
+    """assert_obs_schema_matches must catch profile_scale, steer_param, and profile_curv_mode mismatches for v2.2."""
+    import json
+    from sim.env_single import assert_obs_schema_matches, write_obs_schema
+
+    env_a = F1SingleEnv(
+        track_path=oval_csv,
+        env_version="v2.2",
+        profile_curv_mode="steer_clip",
+        steer_param="speed_dependent",
+        profile_scale=0.70,
+        track_limit_mode="strict_car",
+    )
+    art = tmp_path / "model.onnx"
+    art.write_bytes(b"dummy")
+    write_obs_schema(art, env_a.get_obs_schema())
+    assert_obs_schema_matches(art, env_a)
+
+    env_bad_curv = F1SingleEnv(
+        track_path=oval_csv,
+        env_version="v2.2",
+        profile_curv_mode="sigma6",
+        steer_param="speed_dependent",
+        profile_scale=0.70,
+        track_limit_mode="strict_car",
+    )
+    with pytest.raises(ValueError, match="profile_curv_mode"):
+        assert_obs_schema_matches(art, env_bad_curv)
+
+    env_bad_scale = F1SingleEnv(
+        track_path=oval_csv,
+        env_version="v2.2",
+        profile_curv_mode="steer_clip",
+        steer_param="speed_dependent",
+        profile_scale=0.60,
+        track_limit_mode="strict_car",
+    )
+    with pytest.raises(ValueError, match="profile_scale"):
+        assert_obs_schema_matches(art, env_bad_scale)
+
+
+def test_preload_demos_and_init_ckpt_multitrack(tmp_path: Path, oval_csv: Path) -> None:
+    """preload_demos_into_replay_buffer and run_stage2_seed(--init-ckpt, --preload-demos, --track) work together."""
+    from stable_baselines3 import SAC
+    from stable_baselines3.common.vec_env import DummyVecEnv
+    from training.run_stage1 import preload_demos_into_replay_buffer
+    from training.run_stage2 import run_stage2_seed
+
+    env_kw = {
+        "env_version": "v2.2",
+        "profile_curv_mode": "steer_clip",
+        "steer_param": "speed_dependent",
+        "track_limit_mode": "strict_car",
+        "max_steps": 200,
+    }
+    vec = DummyVecEnv([lambda: F1SingleEnv(track_path=oval_csv, **env_kw) for _ in range(2)])
+    model = SAC("MlpPolicy", vec, buffer_size=1000, learning_starts=0, device="cpu", seed=0)
+    init_zip = tmp_path / "init" / "ckpts" / "ckpt_100.zip"
+    init_zip.parent.mkdir(parents=True, exist_ok=True)
+    model.num_timesteps = 100
+    model.save(str(init_zip))
+    model.save_replay_buffer(str(init_zip.parent.parent / "replay_buffer.pkl"))
+
+    n_demo = 20
+    obs_dim = int(vec.observation_space.shape[0])
+    act_dim = int(vec.action_space.shape[0])
+    demo_npz = tmp_path / "demos_test.npz"
+    np.savez(
+        demo_npz,
+        obs=np.zeros((n_demo, obs_dim), dtype=np.float32),
+        next_obs=np.zeros((n_demo, obs_dim), dtype=np.float32),
+        action=np.zeros((n_demo, act_dim), dtype=np.float32),
+        reward=np.ones((n_demo,), dtype=np.float32),
+        done=np.zeros((n_demo,), dtype=np.bool_),
+        track_limit_mode=np.array("strict_car"),
+    )
+    added = preload_demos_into_replay_buffer(model, demo_npz, expected_track_limit_mode="strict_car")
+    assert added == n_demo
+    assert model.replay_buffer.size() * model.replay_buffer.n_envs == n_demo
+    vec.close()
+
+    run_dir = tmp_path / "resume_run"
+    run_stage2_seed(
+        seed=7,
+        total_steps=160,
+        n_envs=2,
+        run_dir_override=run_dir,
+        resume=True,
+        device="cpu",
+        rb_save_freq=0,
+        ckpt_freq=50,
+        env_version="v2.2",
+        profile_curv_mode="steer_clip",
+        buffer_size=1000,
+        track_limit_mode="strict_car",
+        track=f"{oval_csv},{oval_csv}",
+        init_ckpt=init_zip,
+        preload_demos=[demo_npz],
+        actor_freeze_steps=20,
+    )
+    assert (run_dir / "final_model.zip").exists()
+    assert (run_dir / "replay_buffer.pkl").exists()
+    snap = (run_dir / "run_snapshot.json").read_text(encoding="utf-8")
+    assert "init_ckpt" in snap and "preload_demos" in snap
+
+
+
