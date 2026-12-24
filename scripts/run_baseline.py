@@ -10,8 +10,6 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-import numpy as np
-
 from sim.baseline_driver import BaselineDriver
 from sim.env_single import F1SingleEnv
 
@@ -71,7 +69,7 @@ def run_single_eval(
 
         st = env.physics.state
         proj = env._proj
-        if (proj.d_center + 0.9 > proj.w_left) or (-proj.d_center + 0.9 > proj.w_right):
+        if env.is_wheel_offtrack(proj):
             p_limit_steps += 1
         max_abs_d = max(max_abs_d, abs(proj.d_center))
         delta_ratio = abs(st.delta) / env.params.delta_max

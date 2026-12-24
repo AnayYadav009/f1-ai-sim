@@ -482,3 +482,159 @@ def test_stage3_flags_default_equivalence(oval_csv: Path) -> None:
         torch.testing.assert_close(w_a[k], w_c[k])
 
 
+@pytest.mark.parametrize(
+    "mode,pen_offset,term_offset",
+    [
+        ("strict_car", 6.1, 7.5),
+        ("center", 7.0, 7.9),
+        ("f1_four_wheels", 7.9, 8.4),
+    ],
+)
+@pytest.mark.parametrize("side", [1.0, -1.0])
+def test_track_limit_mode_thresholds(
+    oval_csv: Path, mode: str, pen_offset: float, term_offset: float, side: float
+) -> None:
+    """Verify penalty and termination thresholds on both left (+1) and right (-1) sides."""
+    act = np.array([0.0, 0.0], dtype=np.float32)
+
+    def _step_at(d_pos: float) -> tuple[bool, dict]:
+        env = F1SingleEnv(track_path=oval_csv, env_version="v2.2", track_limit_mode=mode)
+        env.reset(options={"eval_mode": True})
+        cx, cy, psi, _, _, _ = env.track.eval_centerline(0.0)
+        nx, ny = -np.sin(psi), np.cos(psi)
+        env.physics.reset(cx + d_pos * nx, cy + d_pos * ny, psi, vx=20.0)
+        env._proj = env.track.project(env.physics.state.x, env.physics.state.y, s_prev=None)
+        env._prev_s = env._proj.s
+        _, _, term, _, info = env.step(act)
+        return term, info
+
+    eps = 0.05
+    term_in_pen, info_in_pen = _step_at(side * (pen_offset - eps))
+    assert not term_in_pen
+    assert info_in_pen["offtrack_count"] == 0
+    assert info_in_pen["track_limit_mode"] == mode
+
+    term_out_pen, info_out_pen = _step_at(side * (pen_offset + eps))
+    assert not term_out_pen
+    assert info_out_pen["offtrack_count"] == 1
+    assert info_out_pen["strict_offtrack_count"] == 1
+
+    term_in_term, _ = _step_at(side * (term_offset - eps))
+    assert not term_in_term
+
+    term_out_term, _ = _step_at(side * (term_offset + eps))
+    assert term_out_term
+
+
+def test_track_limit_strict_count_and_v22_margin_obs_unchanged(oval_csv: Path) -> None:
+    """v2.2 margin_* obs must stay unchanged across modes, while strict_offtrack_count tracks w - 0.9."""
+    envs = {
+        m: F1SingleEnv(track_path=oval_csv, env_version="v2.2", track_limit_mode=m)
+        for m in ("strict_car", "center", "f1_four_wheels")
+    }
+    obs_by_mode = {}
+    for m, e in envs.items():
+        e.reset(options={"eval_mode": True})
+        cx, cy, psi, _, _, _ = e.track.eval_centerline(0.0)
+        nx, ny = -np.sin(psi), np.cos(psi)
+        # Place at d = +6.5m (between strict 6.1m and center 7.0m)
+        e.physics.reset(cx + 6.5 * nx, cy + 6.5 * ny, psi, vx=20.0)
+        e._proj = e.track.project(e.physics.state.x, e.physics.state.y, s_prev=None)
+        e._prev_s = e._proj.s
+        obs_by_mode[m] = e._get_obs(e._proj)
+        _, _, term, _, info = e.step(np.array([0.0, 0.0], dtype=np.float32))
+        assert not term
+        assert info["strict_offtrack_count"] == 1
+        assert info["offtrack_count"] == (1 if m == "strict_car" else 0)
+
+    np.testing.assert_allclose(obs_by_mode["strict_car"], obs_by_mode["center"], atol=1e-7)
+    np.testing.assert_allclose(obs_by_mode["strict_car"], obs_by_mode["f1_four_wheels"], atol=1e-7)
+
+
+def test_refuse_mismatched_demo_and_replay_buffer_modes(tmp_path: Path) -> None:
+    """Demo and replay-buffer validators must refuse loading data from a different track_limit_mode."""
+    import json
+    from training.run_stage1 import validate_demo_track_limit_mode, validate_replay_buffer_track_limit_mode
+
+    demo_npz = tmp_path / "demos.npz"
+    np.savez(demo_npz, obs=np.zeros((1, 1)), track_limit_mode=np.array("strict_car"))
+    data = np.load(demo_npz)
+    validate_demo_track_limit_mode(demo_npz, data, "strict_car")
+    with pytest.raises(ValueError, match="track_limit_mode"):
+        validate_demo_track_limit_mode(demo_npz, data, "f1_four_wheels")
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "run_snapshot.json").write_text(
+        json.dumps({"config": {"track_limit_mode": "center"}}),
+        encoding="utf-8",
+    )
+    validate_replay_buffer_track_limit_mode(run_dir, "center")
+    with pytest.raises(ValueError, match="track_limit_mode"):
+        validate_replay_buffer_track_limit_mode(run_dir, "strict_car")
+
+
+@pytest.mark.parametrize("spawn_s,expect_first_crossing_counts", [(0.0, True), (75.0, False), (1080.0, False), (3000.0, False)])
+def test_full_lap_required_for_counting_and_timing(spawn_s: float, expect_first_crossing_counts: bool) -> None:
+    """Only a full lap counts and is timed; partial first crossings reset timer & distance without counting."""
+    from sim.baseline_driver import BaselineDriver
+    from training.eval_suite import spawn_at_s
+
+    monza = Path("tracks/Monza.csv")
+    if not monza.exists():
+        pytest.skip("tracks/Monza.csv not present")
+
+    env = F1SingleEnv(
+        track_path=monza,
+        max_steps=20_000,
+        env_version="v2.2",
+        profile_curv_mode="steer_clip",
+        track_smooth_sigma_m=2.0,
+        profile_smooth_sigma_m=6.0,
+        profile_scale=0.70,
+        profile_scale_sampling=False,
+    )
+    driver = BaselineDriver(
+        env.track,
+        env.params,
+        speed_scale=0.70,
+        safety_factor=0.9,
+        profile_smooth_sigma_m=6.0,
+        profile_curv_mode="steer_clip",
+    )
+    env.reset(options={"eval_mode": True})
+    driver.reset()
+    if spawn_s > 0.0:
+        vx0 = float(env._sample_profile(spawn_s))
+        spawn_at_s(env, spawn_s, vx0)
+
+    crossings = 0
+    prev_s = env._prev_s
+    lap1_time = None
+    while crossings < 2:
+        st = env.physics.state
+        act = driver.act(st.x, st.y, st.psi, st.vx, env._proj.s, r=st.r)
+        _, _, term, trunc, info = env.step(act)
+        assert not term and not trunc
+        cur_s = env._proj.s
+        if prev_s > 0.7 * env.track.length and cur_s < 0.3 * env.track.length:
+            crossings += 1
+            if crossings == 1:
+                if expect_first_crossing_counts:
+                    assert info["lap_count"] == 1
+                    assert info["last_lap_time"] is not None
+                    lap1_time = float(info["last_lap_time"])
+                    break
+                else:
+                    assert info["lap_count"] == 0
+                    assert info["last_lap_time"] is None
+                    assert env._current_lap_time == pytest.approx(0.0, abs=1e-9)
+                    assert env._lap_distance == pytest.approx(cur_s, abs=1e-6)
+            elif crossings == 2:
+                assert info["lap_count"] == 1
+                assert info["last_lap_time"] is not None
+                lap1_time = float(info["last_lap_time"])
+        prev_s = cur_s
+
+    assert lap1_time is not None and lap1_time > 135.0
+

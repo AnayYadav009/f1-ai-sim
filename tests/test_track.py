@@ -41,7 +41,7 @@ def test_arc_length_lut_monotonicity(oval_track: Track) -> None:
 
 def test_projection_and_track_limits(oval_track: Track) -> None:
     s_test = 123.4
-    cx, cy, psi, wl, wr, _ = oval_track.eval_centerline(s_test)
+    cx, cy, psi, _, _, _ = oval_track.eval_centerline(s_test)
     nx, ny = -np.sin(psi), np.cos(psi)
 
     # Centerline point

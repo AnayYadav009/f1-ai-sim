@@ -169,10 +169,7 @@ def evaluate_d3(
                 if trunc:
                     fail_cause = "truncated"
                 else:
-                    center_off = (env._proj.d_center > env._proj.w_left + 0.5) or (
-                        env._proj.d_center < -(env._proj.w_right + 0.5)
-                    )
-                    if center_off:
+                    if env._proj is not None and env.is_center_offtrack(env._proj):
                         fail_cause = "offtrack"
                     elif env._stall_steps > 100:
                         fail_cause = "stall"
@@ -187,11 +184,13 @@ def evaluate_d3(
         lap_results.append(
             {
                 "track": Path(tp).name,
+                "track_limit_mode": env.track_limit_mode,
                 "laps": int(info["lap_count"]),
                 "best_lap_s": round(float(best_lap), 2) if best_lap is not None else None,
                 "baseline_lap_s": base_s,
                 "lap_ratio_to_baseline": round(lap_ratio, 3) if lap_ratio is not None else None,
                 "offtrack_count": int(info["offtrack_count"]),
+                "strict_offtrack_count": int(info.get("strict_offtrack_count", info["offtrack_count"])),
                 "steps": int(len(speed_ratios)),
                 "fail_cause": fail_cause,
                 "fail_s_m": fail_s,
@@ -284,9 +283,11 @@ def evaluate_policy_suite(
         lap_results.append(
             {
                 "track": Path(tp).name,
+                "track_limit_mode": env.track_limit_mode,
                 "laps": int(info["lap_count"]),
                 "best_lap_s": info["best_lap_time"],
                 "offtrack_count": int(info["offtrack_count"]),
+                "strict_offtrack_count": int(info.get("strict_offtrack_count", info["offtrack_count"])),
             }
         )
 

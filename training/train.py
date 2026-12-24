@@ -171,6 +171,7 @@ def train(
     eval_max_steps: int = 50_000,
     tensorboard_log: Path | None = None,
     device: str = "auto",
+    track_limit_mode: str = "strict_car",
 ) -> Path:
     """Train or continue training an SB3 SAC agent on the specified track."""
     import torch
@@ -193,6 +194,7 @@ def train(
         "reward_scale": reward_scale,
         "overspeed_shaping_k": overspeed_shaping_k,
         "max_steps": train_max_steps,
+        "track_limit_mode": track_limit_mode,
     }
     if track_smooth_sigma_m is not None:
         env_kwargs["track_smooth_sigma_m"] = track_smooth_sigma_m
@@ -267,6 +269,9 @@ def train(
             model = SAC.load(str(load_model), env=vec_env, device=resolved_device)
             rb_candidate = Path(load_model).parent / "replay_buffer.pkl"
             if rb_candidate.exists():
+                from training.run_stage1 import validate_replay_buffer_track_limit_mode
+
+                validate_replay_buffer_track_limit_mode(Path(load_model).parent, track_limit_mode)
                 model.load_replay_buffer(str(rb_candidate))
         else:
             model = SAC(

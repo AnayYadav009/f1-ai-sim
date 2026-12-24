@@ -15,8 +15,6 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 import numpy as np
-import torch
-import torch.nn.functional as F
 from stable_baselines3 import SAC
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.vec_env import SubprocVecEnv
@@ -24,6 +22,7 @@ from stable_baselines3.common.vec_env import SubprocVecEnv
 from sim.baseline_driver import BaselineDriver
 from sim.env_single import F1SingleEnv, write_obs_schema
 from training.eval_suite import evaluate_policy_suite
+from training.run_stage1 import bc_pretrain_and_preload
 from training.train import make_env, write_run_snapshot
 
 
@@ -164,7 +163,7 @@ def diagnose_policy(
         prev_delta = env.physics.state.delta
         while True:
             act = predict_fn(obs, env)
-            obs, _, term, trunc, info = env.step(act)
+            obs, _, term, trunc, _ = env.step(act)
             st = env.physics.state
             proj = env._proj
             steer_rates.append(abs(st.delta - prev_delta) / env.physics.dt)
@@ -208,64 +207,6 @@ def diagnose_policy(
         "eval_suite_total": suite["corner_total"],
         "lap_results": suite["lap_results"],
     }
-
-
-def bc_pretrain_and_preload(
-    model: SAC,
-    demo_npz: Path,
-    epochs: int = 10,
-    batch_size: int = 512,
-    lr: float = 1e-3,
-) -> float:
-    """Pretrain SAC actor on DART demos (MSE) and preload transitions into replay_buffer."""
-    data = np.load(demo_npz)
-    obs = data["obs"]
-    next_obs = data["next_obs"]
-    act = data["action"]
-    rew = data["reward"]
-    done = data["done"]
-
-    device = model.device
-    actor = model.policy.actor
-    opt = torch.optim.Adam(actor.parameters(), lr=lr)
-    n = len(obs)
-    rng = np.random.default_rng(42)
-
-    final_mse = 0.0
-    actor.train()
-    for ep in range(epochs):
-        perm = rng.permutation(n)
-        losses = []
-        for i in range(0, n, batch_size):
-            idx = perm[i : i + batch_size]
-            ob_t = torch.as_tensor(obs[idx], device=device)
-            ac_t = torch.as_tensor(act[idx], device=device)
-            pred = actor(ob_t, deterministic=True)
-            loss = F.mse_loss(pred, ac_t)
-            opt.zero_grad()
-            loss.backward()
-            opt.step()
-            losses.append(float(loss.item()))
-        final_mse = float(np.mean(losses))
-        print(f"  [BC epoch {ep+1}/{epochs}] MSE = {final_mse:.5f}")
-
-    # Preload into SB3 ReplayBuffer in chunks of n_envs (up to buffer_size transitions)
-    n_envs_rb = model.replay_buffer.n_envs
-    cap_steps = min(n // n_envs_rb, model.replay_buffer.buffer_size)
-    empty_infos = [{} for _ in range(n_envs_rb)]
-    for step in range(cap_steps):
-        s = step * n_envs_rb
-        e = s + n_envs_rb
-        model.replay_buffer.add(
-            obs[s:e],
-            next_obs[s:e],
-            act[s:e],
-            rew[s:e],
-            done[s:e].astype(np.float32),
-            empty_infos,
-        )
-    print(f"  Preloaded {cap_steps * n_envs_rb} demo transitions into SAC replay buffer.")
-    return final_mse
 
 
 def run_experiment(

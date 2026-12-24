@@ -16,7 +16,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from sim.physics import F1CarParams
-from sim.speed_profile import _max_braking_decel, compute_speed_profile, longest_braking_zone
+from sim.speed_profile import compute_speed_profile, longest_braking_zone
 from sim.track import Track
 
 

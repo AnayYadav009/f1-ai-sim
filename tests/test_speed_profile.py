@@ -9,7 +9,7 @@ import pytest
 
 from scripts.download_tracks import generate_test_oval
 from sim.env_single import F1SingleEnv, assert_obs_schema_matches, write_obs_schema
-from sim.physics import F1CarParams, GRAVITY
+from sim.physics import F1CarParams
 from sim.speed_profile import _max_braking_decel, _max_drive_accel, compute_speed_profile
 from sim.track import Track
 

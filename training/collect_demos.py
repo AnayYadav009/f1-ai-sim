@@ -30,6 +30,7 @@ def collect_demos(
     steer_param: str = "raw",
     env_version: str = "v2",
     profile_curv_mode: str = "sigma6",
+    track_limit_mode: str = "strict_car",
 ) -> Path:
     rng = np.random.default_rng(seed)
     env = F1SingleEnv(
@@ -40,6 +41,7 @@ def collect_demos(
         profile_curv_mode=profile_curv_mode,
         steer_param=steer_param,
         max_steps=episode_len,
+        track_limit_mode=track_limit_mode,
     )
     obs_dim = int(env.observation_space.shape[0])
     act_dim = int(env.action_space.shape[0])
@@ -143,6 +145,7 @@ def collect_demos(
         done=done_buf,
         episode_id=ep_buf,
         profile_scale=scale_buf,
+        track_limit_mode=np.array(track_limit_mode),
     )
 
     steer_clipped_frac = float(steer_clipped_count / max(target_samples, 1))
@@ -150,6 +153,7 @@ def collect_demos(
     schema = env.get_obs_schema()
     schema["dataset"] = {
         "track": track_path.name,
+        "track_limit_mode": track_limit_mode,
         "samples": int(target_samples),
         "episodes": int(ep_id),
         "scales": list(scales),
@@ -184,6 +188,12 @@ def main() -> None:
     parser.add_argument("--steer-param", type=str, default="raw", choices=["raw", "speed_dependent"])
     parser.add_argument("--env-version", type=str, default="v2", choices=["v2", "v2.1", "v2.2"])
     parser.add_argument("--profile-curv-mode", type=str, default="sigma6", choices=["sigma6", "local_max", "steer_clip"])
+    parser.add_argument(
+        "--track-limit-mode",
+        type=str,
+        default="strict_car",
+        choices=["strict_car", "center", "f1_four_wheels"],
+    )
     args = parser.parse_args()
     collect_demos(
         args.track,
@@ -193,6 +203,7 @@ def main() -> None:
         steer_param=args.steer_param,
         env_version=args.env_version,
         profile_curv_mode=args.profile_curv_mode,
+        track_limit_mode=args.track_limit_mode,
     )
 
 

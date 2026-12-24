@@ -39,7 +39,7 @@ def test_lidar_half_width_on_straight_centerline(oval_sensors: tuple[Track, F1Se
 
 
 def test_curvature_lookahead_matches_oval_radius(oval_sensors: tuple[Track, F1Sensors]) -> None:
-    track, sensors = oval_sensors
+    _, sensors = oval_sensors
     # Straight length is 600 - pi*100 = 285.84m -> half_s = 142.92m
     # Semicircle (R=100m, kappa = +1/100 = +0.01) spans s in [142.92, 457.08]
     # Query from s = 180m so all lookahead points [205, 240, 285, 340, 410] lie inside the R=100m turn

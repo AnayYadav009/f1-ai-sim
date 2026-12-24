@@ -117,6 +117,7 @@ def run_eval(
     finally:
         if renderer is not None:
             renderer.close()
+        env.close()
 
     return lap_records
 

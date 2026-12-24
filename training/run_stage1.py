@@ -353,9 +353,49 @@ def eval_existing_d3() -> dict[str, Any]:
         )
 
     out_p = ROOT_DIR / "reports" / "d3_existing.json"
+    out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
     print(f"Saved {out_p}")
     return out
+
+
+def validate_demo_track_limit_mode(demo_npz: Path, data: Any, expected_mode: str) -> None:
+    """Refuse to load demo data recorded under a different track_limit_mode unless recomputed."""
+    if "track_limit_mode" in data:
+        demo_mode = str(data["track_limit_mode"].item())
+    else:
+        schema_path = demo_npz.with_name(demo_npz.stem + "_schema.json")
+        demo_mode = "strict_car"
+        if schema_path.exists():
+            schema = json.loads(schema_path.read_text(encoding="utf-8"))
+            demo_mode = str(
+                schema.get("track_limit_mode")
+                or schema.get("dataset", {}).get("track_limit_mode")
+                or "strict_car"
+            )
+    if demo_mode != expected_mode:
+        raise ValueError(
+            f"Refusing to load demo dataset {demo_npz}: recorded under track_limit_mode={demo_mode!r}, "
+            f"but current env uses {expected_mode!r}. Recompute demos under {expected_mode!r} first."
+        )
+
+
+def validate_replay_buffer_track_limit_mode(run_dir: Path, expected_mode: str) -> None:
+    """Refuse to load replay_buffer.pkl if the saved run used a different track_limit_mode."""
+    saved_mode = "strict_car"
+    snap_path = run_dir / "run_snapshot.json"
+    schema_path = run_dir / "obs_schema.json"
+    if snap_path.exists():
+        snap = json.loads(snap_path.read_text(encoding="utf-8"))
+        saved_mode = str(snap.get("config", {}).get("track_limit_mode") or "strict_car")
+    elif schema_path.exists():
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        saved_mode = str(schema.get("track_limit_mode") or "strict_car")
+    if saved_mode != expected_mode:
+        raise ValueError(
+            f"Refusing to load replay buffer in {run_dir}: saved under track_limit_mode={saved_mode!r}, "
+            f"but current run uses {expected_mode!r}. Recompute or start fresh under {expected_mode!r}."
+        )
 
 
 def bc_pretrain_and_preload(
@@ -364,8 +404,10 @@ def bc_pretrain_and_preload(
     epochs: int = 10,
     batch_size: int = 512,
     lr: float = 1e-3,
+    expected_track_limit_mode: str = "strict_car",
 ) -> float:
     data = np.load(demo_npz)
+    validate_demo_track_limit_mode(demo_npz, data, expected_track_limit_mode)
     obs = data["obs"]
     next_obs = data["next_obs"]
     act = data["action"]

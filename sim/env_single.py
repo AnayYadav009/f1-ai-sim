@@ -22,6 +22,16 @@ V2_CURVATURE_OFFSETS_M = np.array(
 )
 V2_SPEED_LOOKAHEAD_M = np.array([0.0, 25.0, 50.0, 100.0, 200.0], dtype=np.float64)
 _SENTINEL = object()
+CAR_HALF_WIDTH_M = 0.9
+
+# mode -> (car_offset_m, term_offset_m):
+# Penalty triggers when d_center + car_offset_m > w_left_eff or -d_center + car_offset_m > w_right_eff.
+# Termination triggers when d_center > w_left + term_offset_m or d_center < -(w_right + term_offset_m).
+TRACK_LIMIT_MODES: dict[str, tuple[float, float]] = {
+    "strict_car": (CAR_HALF_WIDTH_M, 0.5),
+    "center": (0.0, 0.9),
+    "f1_four_wheels": (-CAR_HALF_WIDTH_M, 1.4),
+}
 
 
 class F1SingleEnv(gym.Env):
@@ -53,6 +63,7 @@ class F1SingleEnv(gym.Env):
         k_margin: float = 0.0,
         m0: float = 1.0,
         start_line_spawn_prob: float = 0.0,
+        track_limit_mode: str = "strict_car",
     ) -> None:
         super().__init__()
         if env_version not in ("v1", "v2", "v2.1", "v2.2"):
@@ -67,6 +78,10 @@ class F1SingleEnv(gym.Env):
             raise ValueError(
                 f"Unsupported limit_penalty_mode={limit_penalty_mode!r}; expected 'per_step', 'event', or 'terminate'."
             )
+        if track_limit_mode not in TRACK_LIMIT_MODES:
+            raise ValueError(
+                f"Unsupported track_limit_mode={track_limit_mode!r}; expected one of {tuple(TRACK_LIMIT_MODES)}."
+            )
 
         is_v2_plus = env_version in ("v2", "v2.1", "v2.2")
         self.env_version = env_version
@@ -78,6 +93,8 @@ class F1SingleEnv(gym.Env):
         self.k_margin = float(k_margin)
         self.m0 = float(m0)
         self.start_line_spawn_prob = float(start_line_spawn_prob)
+        self.track_limit_mode = track_limit_mode
+        self._limit_car_offset_m, self._limit_term_offset_m = TRACK_LIMIT_MODES[track_limit_mode]
         if track_smooth_sigma_m is _SENTINEL:
             resolved_track_sigma: float | None = 2.0 if is_v2_plus else None
         else:
@@ -160,6 +177,8 @@ class F1SingleEnv(gym.Env):
         self._best_lap_time: float | None = None
         self._offtrack_count: int = 0
         self._was_offtrack: bool = False
+        self._strict_wheel_offtrack_count: int = 0
+        self._was_strict_wheel_offtrack: bool = False
         self._eval_mode: bool = False
         self._limit_armed: bool = True
         self._clean_limit_steps: int = 0
@@ -265,8 +284,26 @@ class F1SingleEnv(gym.Env):
             "last_lap_time": self._last_lap_time,
             "best_lap_time": self._best_lap_time,
             "offtrack_count": self._offtrack_count,
+            "strict_offtrack_count": self._strict_wheel_offtrack_count,
+            "track_limit_mode": self.track_limit_mode,
             "speed_kmh": float(self.physics.state.vx * 3.6),
         }
+
+    def is_wheel_offtrack(
+        self, proj: TrackProjection, margin: float = 0.0, car_offset_m: float | None = None
+    ) -> bool:
+        """Return True if the car violates the track-limit penalty threshold."""
+        offset = self._limit_car_offset_m if car_offset_m is None else float(car_offset_m)
+        w_left_eff = proj.w_left - margin
+        w_right_eff = proj.w_right - margin
+        return bool((proj.d_center + offset > w_left_eff) or (-proj.d_center + offset > w_right_eff))
+
+    def is_center_offtrack(self, proj: TrackProjection) -> bool:
+        """Return True if the car exceeds the hard termination boundary for the active mode."""
+        return bool(
+            (proj.d_center > proj.w_left + self._limit_term_offset_m)
+            or (proj.d_center < -(proj.w_right + self._limit_term_offset_m))
+        )
 
     def get_obs_schema(self) -> dict[str, Any]:
         """Return observation schema metadata for reproducibility and model compatibility checks."""
@@ -317,6 +354,7 @@ class F1SingleEnv(gym.Env):
         }
         if self.env_version in ("v2.1", "v2.2"):
             schema["profile_curv_mode"] = self.profile_curv_mode
+        schema["track_limit_mode"] = self.track_limit_mode
         return schema
 
     def reset(
@@ -402,6 +440,8 @@ class F1SingleEnv(gym.Env):
         self._best_lap_time = None
         self._offtrack_count = 0
         self._was_offtrack = False
+        self._strict_wheel_offtrack_count = 0
+        self._was_strict_wheel_offtrack = False
         self._limit_armed = True
         self._clean_limit_steps = 0
 
@@ -448,7 +488,7 @@ class F1SingleEnv(gym.Env):
         # Detect start/finish line crossing forward
         lap_bonus = 0.0
         if ds > 0.0 and self._prev_s > 0.7 * self.track.length and proj.s < 0.3 * self.track.length:
-            if self._lap_distance >= 0.8 * self.track.length:
+            if self._lap_distance >= 0.995 * self.track.length:
                 self._lap_count += 1
                 lap_bonus = 200.0
                 self._last_lap_time = self._current_lap_time
@@ -463,12 +503,17 @@ class F1SingleEnv(gym.Env):
         eff_margin = 0.0 if self._eval_mode else self.train_limit_margin_m
         w_left_eff = proj.w_left - eff_margin
         w_right_eff = proj.w_right - eff_margin
-        wheel_offtrack_true = (proj.d_center + 0.9 > proj.w_left) or (-proj.d_center + 0.9 > proj.w_right)
+        wheel_offtrack_true = self.is_wheel_offtrack(proj, margin=0.0)
         if wheel_offtrack_true and not self._was_offtrack:
             self._offtrack_count += 1
         self._was_offtrack = wheel_offtrack_true
 
-        wheel_offtrack_train = (proj.d_center + 0.9 > w_left_eff) or (-proj.d_center + 0.9 > w_right_eff)
+        strict_wheel_offtrack = self.is_wheel_offtrack(proj, margin=0.0, car_offset_m=CAR_HALF_WIDTH_M)
+        if strict_wheel_offtrack and not self._was_strict_wheel_offtrack:
+            self._strict_wheel_offtrack_count += 1
+        self._was_strict_wheel_offtrack = strict_wheel_offtrack
+
+        wheel_offtrack_train = self.is_wheel_offtrack(proj, margin=eff_margin)
         p_limit = 0.35 if wheel_offtrack_train else 0.0
 
         limit_event_pen = 0.0
@@ -485,7 +530,10 @@ class F1SingleEnv(gym.Env):
 
         margin_pen = 0.0
         if self.k_margin > 0.0:
-            clearance = min(w_left_eff - proj.d_center - 0.9, w_right_eff + proj.d_center - 0.9)
+            clearance = min(
+                w_left_eff - proj.d_center - self._limit_car_offset_m,
+                w_right_eff + proj.d_center - self._limit_car_offset_m,
+            )
             if clearance < self.m0:
                 margin_pen = self.k_margin * ((self.m0 - clearance) / max(self.m0, 1e-9)) ** 2
 
@@ -520,7 +568,7 @@ class F1SingleEnv(gym.Env):
             self._stall_steps = 0
 
         # Termination checks
-        center_offtrack = (proj.d_center > proj.w_left + 0.5) or (proj.d_center < -(proj.w_right + 0.5))
+        center_offtrack = self.is_center_offtrack(proj)
         heading_err = abs(float(wrap_to_pi(state.psi - proj.psi_track)))
         spun_backward = heading_err > (np.pi / 2.0)
         stalled = self._stall_steps > 100

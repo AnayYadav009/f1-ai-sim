@@ -44,16 +44,14 @@ def _load_env_kwargs(run_dir: Path) -> dict[str, Any]:
         "steer_param": cfg.get("steer_param", "speed_dependent"),
         "reward_scale": float(cfg.get("reward_scale", 0.1)),
         "overspeed_shaping_k": float(cfg.get("overspeed_shaping_k", 0.5)),
+        "track_limit_mode": cfg.get("track_limit_mode", "strict_car"),
     }
 
 
 def _classify_termination(env: F1SingleEnv, trunc: bool) -> str:
     if trunc:
         return "truncated"
-    center_off = (env._proj.d_center > env._proj.w_left + 0.5) or (
-        env._proj.d_center < -(env._proj.w_right + 0.5)
-    )
-    if center_off:
+    if env._proj is not None and env.is_center_offtrack(env._proj):
         return "offtrack"
     if env._stall_steps > 100:
         return "stall"
@@ -135,6 +133,7 @@ def evaluate_checkpoint_on_set(
     all_lap_times: list[float] = []
     all_speed_ratios: list[float] = []
     total_wheel_edge = 0
+    total_strict_wheel_edge = 0
     starts_zero_wheel_edge = 0
     total_steps = 0
     brake_lt_neg05_steps = 0
@@ -175,6 +174,7 @@ def evaluate_checkpoint_on_set(
         laps_per_start.append(laps_done)
         we = int(info["offtrack_count"])
         total_wheel_edge += we
+        total_strict_wheel_edge += int(info.get("strict_offtrack_count", we))
         if we == 0 and laps_done >= 5:
             starts_zero_wheel_edge += 1
 
@@ -187,6 +187,7 @@ def evaluate_checkpoint_on_set(
     return {
         "set": set_name,
         "checkpoint": ckpt_path.name,
+        "track_limit_mode": env.track_limit_mode,
         "suite_survived": n_survived,
         "suite_total": n_total,
         "suite_rate": round(n_survived / n_total, 4) if n_total else 0.0,
@@ -201,6 +202,8 @@ def evaluate_checkpoint_on_set(
         "terminations_by_cause": term_counts,
         "wheel_edge_events_total": total_wheel_edge,
         "wheel_edge_events_per_lap": round(total_wheel_edge / max(total_laps, 1), 3),
+        "strict_wheel_edge_events_total": total_strict_wheel_edge,
+        "strict_wheel_edge_events_per_lap": round(total_strict_wheel_edge / max(total_laps, 1), 3),
         "best_lap_s": round(best_lap_s, 3) if best_lap_s is not None else None,
         "mean_lap_s": round(mean_lap_s, 3) if mean_lap_s is not None else None,
         "baseline_lap_s": base_s,

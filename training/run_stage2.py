@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import ctypes
 import math
 import sys
 import time
@@ -15,7 +14,6 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-import numpy as np
 import torch
 from stable_baselines3 import SAC
 from stable_baselines3.common.callbacks import BaseCallback, CallbackList
@@ -23,20 +21,12 @@ from stable_baselines3.common.vec_env import SubprocVecEnv
 
 from sim.env_single import F1SingleEnv, write_obs_schema
 from training.diag_callback import Stage3DiagCallback
-from training.run_pilot import make_env, write_run_snapshot
-from training.run_stage1 import bc_pretrain_and_preload
-
-
-def _prevent_sleep(enable: bool) -> None:
-    if sys.platform != "win32":
-        return
-    ES_CONTINUOUS = 0x80000000
-    ES_SYSTEM_REQUIRED = 0x00000001
-    flags = (ES_CONTINUOUS | ES_SYSTEM_REQUIRED) if enable else ES_CONTINUOUS
-    try:
-        ctypes.windll.kernel32.SetThreadExecutionState(flags)
-    except Exception:
-        pass
+from training.run_stage1 import (
+    _prevent_sleep,
+    bc_pretrain_and_preload,
+    validate_replay_buffer_track_limit_mode,
+)
+from training.train import make_env, write_run_snapshot
 
 
 class Stage2Callback(BaseCallback):
@@ -159,6 +149,7 @@ def run_stage2_seed(
     tau: float = 0.005,
     lr_schedule: str = "constant",
     start_line_spawn_prob: float = 0.0,
+    track_limit_mode: str = "strict_car",
 ) -> Path:
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("--device cuda requested but torch.cuda.is_available() is False.")
@@ -194,6 +185,7 @@ def run_stage2_seed(
         "reward_scale": 0.1,
         "overspeed_shaping_k": 0.5,
         "max_steps": 10_000,
+        "track_limit_mode": track_limit_mode,
     }
     if env_version == "v2.2":
         env_kwargs.update(
@@ -206,6 +198,8 @@ def run_stage2_seed(
             }
         )
     schema_env = F1SingleEnv(track_path=track, **env_kwargs)
+    if resume and (run_dir / "replay_buffer.pkl").exists() and ckpt_dir.exists() and list(ckpt_dir.glob("ckpt_*.zip")):
+        validate_replay_buffer_track_limit_mode(run_dir, track_limit_mode)
     write_obs_schema(run_dir / "model.zip", schema_env.get_obs_schema())
     write_run_snapshot(
         run_dir,
@@ -272,7 +266,7 @@ def run_stage2_seed(
                 seed=seed,
                 device=resolved_device,
             )
-            bc_pretrain_and_preload(model, demo_npz)
+            bc_pretrain_and_preload(model, demo_npz, expected_track_limit_mode=track_limit_mode)
             reset_num = True
 
         remaining = max(0, total_steps - start_steps)
@@ -336,6 +330,12 @@ def main() -> None:
     parser.add_argument("--tau", type=float, default=0.005)
     parser.add_argument("--lr-schedule", type=str, default="constant", choices=["constant", "linear"])
     parser.add_argument("--start-line-spawn-prob", type=float, default=0.0)
+    parser.add_argument(
+        "--track-limit-mode",
+        type=str,
+        default="strict_car",
+        choices=["strict_car", "center", "f1_four_wheels"],
+    )
     args = parser.parse_args()
     te: float | str = "auto" if args.target_entropy == "auto" else float(args.target_entropy)
 
@@ -363,6 +363,7 @@ def main() -> None:
         tau=args.tau,
         lr_schedule=args.lr_schedule,
         start_line_spawn_prob=args.start_line_spawn_prob,
+        track_limit_mode=args.track_limit_mode,
     )
 
 
